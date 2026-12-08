@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Live HTML Canvas</title>
+</head>
+<body>
+  <div id="app-shell">
+    <header id="toolbar" class="toolbar">
+      <div class="toolbar-row">
+        <div class="title-group">
+          <span class="badge-live" title="ID-Pointer Live-Verbindung">LIVE</span>
+          <h1 id="doc-title" class="doc-title">Live HTML Canvas</h1>
+          <span id="doc-rev" class="meta-pill">Rev. –</span>
+        </div>
+        <div class="actions-group">
+          <div class="stepper-group" role="group" aria-label="Änderungsverlauf bis 100 Schritte">
+            <button id="btn-undo" type="button" class="btn btn-step" disabled title="Rückwärts (Strg+Z / Alt+Links)">◀ Zurück</button>
+            <span id="history-counter" class="step-counter" title="Position in der Änderungs-Historie (max. 100 Schritte)">0 / 0</span>
+            <button id="btn-redo" type="button" class="btn btn-step" disabled title="Vorwärts (Strg+Y / Alt+Rechts)">Vorwärts ▶</button>
+          </div>
+          <button id="btn-toggle-diff" type="button" class="btn btn-accent" title="Visuelle Hervorhebung von Hinzufügungen & Löschungen umschalten">Diff: An</button>
+          <button id="btn-toggle-sound" type="button" class="btn btn-accent" title="Akustisches Bestätigungssignal bei Befehlsannahme umschalten">Ton: An</button>
+          <button id="btn-mode" type="button" class="btn btn-mode" title="Zwischen Delta-Modus und Pure-Pointer-Sparmodus wechseln">Modus: Delta</button>
+          <button id="btn-clear-sel" type="button" class="btn" hidden title="Absatzmarkierung aufheben (Esc)">Auswahl ×</button>
+          <button id="btn-share-chat" type="button" class="btn btn-accent" hidden title="Markierten Fokus direkt als Nachricht an die Konversation senden">In Chat teilen</button>
+          <button id="btn-reset-demo" type="button" class="btn btn-subtle" title="Demo-Dokument wiederherstellen">Demo</button>
+        </div>
+      </div>
+      <div id="attention-bar" class="attention-bar" aria-live="polite">
+        <span id="stat-view" class="stat-chip">Sichtbar: –</span>
+        <span id="stat-hover" class="stat-chip">Zeiger: –</span>
+        <span id="stat-sel" class="stat-chip">Markiert: –</span>
+        <span id="stat-toast" class="stat-toast"></span>
+      </div>
+    </header>
+
+    <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
+      <article id="canvas-body" class="canvas-body"></article>
+    </main>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "canvas": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/dist/server.cjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "env": {
+        "CANVAS_APP_HTML": "${PLUGIN_ROOT}/app/dist/index.html"
+      }
+    }
+  }
+}

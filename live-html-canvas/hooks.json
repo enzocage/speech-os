@@ -1,0 +1,11 @@
+{
+  "live-html-attention": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/inject_attention.mjs",
+        "timeout": 3
+      }
+    ]
+  }
+}

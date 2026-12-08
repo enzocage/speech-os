@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+const require = createRequire(import.meta.url);
+const { DomStore } = require('../server/dist/server.cjs');
+
+function makeTempDir(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+test('DomStore initializes demo document, sanitizes XSS, and persists mutations + undo/redo', () => {
+  const dir = makeTempDir('lhc-dom-');
+  try {
+    const store = new DomStore(dir);
+    const initial = store.getState();
+    assert.equal(initial.docVersion, 1);
+    assert.ok(initial.outline.length >= 8);
+    assert.ok(initial.nodesById['h1-1']);
+    assert.ok(initial.nodesById['p-1']);
+    assert.equal(initial.canUndo, false);
+
+    // Load HTML with XSS vectors and check sanitization
+    const loaded = store.loadHtml(
+      `<h1>Titel</h1>
+       <p onclick="alert(1)">Erster <a href="javascript:evil()">Böser Link</a> und <a href="https://example.com">Guter Link</a>.</p>
+       <script>window.pwned = true;</script>
+       <iframe src="https://evil.example"></iframe>
+       <p>Zweiter Absatz.</p>`,
+      'Testseite',
+    );
+    assert.equal(loaded.state.docVersion, 2);
+    assert.equal(loaded.state.canUndo, true);
+    assert.ok(!loaded.state.bodyHtml.includes('<script'));
+    assert.ok(!loaded.state.bodyHtml.includes('<iframe'));
+    assert.ok(!loaded.state.bodyHtml.includes('onclick'));
+    assert.ok(!loaded.state.bodyHtml.includes('javascript:'));
+    assert.ok(loaded.state.bodyHtml.includes('https://example.com'));
+
+    // Replace node with same tag preserves node ID
+    const patched = store.replaceNode('p-1', '<p>Bereinigter Absatz Eins.</p>', 'Kürzer gefasst');
+    assert.deepEqual(patched.affectedIds, ['p-1']);
+    assert.equal(patched.state.nodesById['p-1'].text, 'Bereinigter Absatz Eins.');
+
+    // Insert after creates new unique ID
+    const inserted = store.insertRelative('p-1', 'after', '<p>Eingeschobener Hinweis.</p>');
+    assert.equal(inserted.affectedIds.length, 1);
+    const insertedId = inserted.affectedIds[0];
+    assert.notEqual(insertedId, 'p-1');
+    assert.notEqual(insertedId, 'p-2');
+    assert.ok(inserted.state.nodesById[insertedId]);
+
+    // Insert before & delete
+    const before = store.insertRelative('p-2', 'before', '<blockquote>Zitat</blockquote>');
+    assert.equal(before.affectedIds.length, 1);
+    const quoteId = before.affectedIds[0];
+    const deleted = store.deleteNode(quoteId);
+    assert.equal(deleted.state.nodesById[quoteId], undefined);
+
+    // Undo and Redo
+    const undone = store.undo();
+    assert.ok(undone.state.nodesById[quoteId]);
+    assert.equal(undone.state.canRedo, true);
+
+    const redone = store.redo();
+    assert.equal(redone.state.nodesById[quoteId], undefined);
+
+    // Disk reload preserves exact state and history
+    const reloaded = new DomStore(dir);
+    assert.equal(reloaded.getState().docVersion, redone.state.docVersion);
+    assert.equal(reloaded.getState().nodesById['p-1'].text, 'Bereinigter Absatz Eins.');
+    assert.equal(reloaded.getState().canUndo, true);
+
+    // Read API modes
+    const outline = reloaded.read({ mode: 'outline' });
+    assert.ok(outline.outline.length >= 3);
+    const single = reloaded.read({ mode: 'node', nodeId: 'p-1' });
+    assert.equal(single.nodes.length, 1);
+    const search = reloaded.read({ mode: 'search', query: 'Hinweis' });
+    assert.equal(search.nodes.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DomStore loadFile and saveFile strip internal data-node-id attributes on disk', () => {
+  const dir = makeTempDir('lhc-file-');
+  try {
+    const htmlPath = path.join(dir, 'sample.html');
+    fs.writeFileSync(
+      htmlPath,
+      '<!DOCTYPE html><html><head><title>Lokal</title></head><body><h1>Hallo Welt</h1><p>Alter Text.</p></body></html>',
+      'utf8',
+    );
+
+    const store = new DomStore(path.join(dir, 'data'));
+    const loaded = store.loadFile(htmlPath);
+    assert.equal(loaded.state.title, 'Lokal');
+    assert.equal(loaded.state.sourceFile, htmlPath);
+    assert.ok(loaded.state.nodesById['p-1']);
+
+    store.replaceNode('p-1', '<p>Neuer überarbeiteter Text.</p>');
+    const saved = store.saveFile();
+    assert.equal(saved.filePath, htmlPath);
+
+    const written = fs.readFileSync(htmlPath, 'utf8');
+    assert.ok(written.includes('Neuer überarbeiteter Text.'));
+    assert.ok(!written.includes('data-node-id'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('DomStore supports 100-step undo/redo timeline and accurate word/structural transition diffs', () => {
+  const dir = makeTempDir('lhc-hist100-');
+  try {
+    const store = new DomStore(dir);
+
+    // Perform 105 sequential edits on p-1; history caps at 100 undo steps.
+    for (let i = 1; i <= 105; i += 1) {
+      const res = store.replaceNode('p-1', `<p>Revision Schritt Nummer ${i} mit Details.</p>`);
+      assert.equal(res.diff.direction, 'edit');
+      assert.equal(res.diff.focusNodeId, 'p-1');
+      assert.equal(res.diff.modifiedNodes[0].id, 'p-1');
+    }
+
+    assert.equal(store.getState().historyIndex, 100);
+    assert.equal(store.getState().historyTotal, 100);
+
+    // Step backward all 100 times
+    for (let back = 1; back <= 100; back += 1) {
+      const undoRes = store.undo();
+      assert.equal(undoRes.diff.direction, 'undo');
+      assert.equal(undoRes.diff.focusNodeId, 'p-1');
+      assert.equal(undoRes.state.historyIndex, 100 - back);
+      assert.equal(undoRes.state.historyTotal, 100);
+      assert.ok(undoRes.diff.modifiedNodes[0].segments.some((s) => s.type === 'del'));
+      assert.ok(undoRes.diff.modifiedNodes[0].segments.some((s) => s.type === 'add'));
+    }
+    assert.equal(store.getState().canUndo, false);
+    assert.equal(store.getState().nodesById['p-1'].text, 'Revision Schritt Nummer 5 mit Details.');
+
+    // Step forward all 100 times
+    for (let fwd = 1; fwd <= 100; fwd += 1) {
+      const redoRes = store.redo();
+      assert.equal(redoRes.diff.direction, 'redo');
+      assert.equal(redoRes.diff.focusNodeId, 'p-1');
+      assert.equal(redoRes.state.historyIndex, fwd);
+    }
+    assert.equal(store.getState().canRedo, false);
+    assert.equal(store.getState().nodesById['p-1'].text, 'Revision Schritt Nummer 105 mit Details.');
+
+    // Batch delete multiple list items in one step and check ghost placement + undo restore
+    const delRes = store.deleteNodes(['li-1', 'li-2']);
+    assert.equal(delRes.diff.removedNodes.length, 2);
+    assert.equal(delRes.diff.focusNodeId, '__ghost__li-1');
+    assert.equal(delRes.diff.removedNodes[0].parentId, 'ul-1');
+    assert.equal(delRes.diff.removedNodes[0].beforeSiblingId, 'li-3');
+
+    const restoreRes = store.undo();
+    assert.deepEqual(restoreRes.diff.addedIds, ['li-1', 'li-2']);
+    assert.equal(restoreRes.diff.focusNodeId, 'li-1');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,12 @@
+{
+  "name": "live-html-canvas",
+  "displayName": "Live HTML Canvas",
+  "description": "Interaktiver HTML-Browser im Side Panel mit Live-Bearbeitung und ID-Pointer-Aufmerksamkeitskontext (Viewport, Mauszeiger, Absatzmarkierung) für den Voice Mode.",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Öffne das Live HTML Canvas im Side Panel.",
+    "Überarbeite den von mir markierten Absatz kürzer und prägnanter.",
+    "Fasse kurz zusammen, was in meinem aktuell sichtbaren Ausschnitt steht."
+  ]
+}

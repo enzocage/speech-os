@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const serverBin = path.join(rootDir, 'server', 'dist', 'server.cjs');
+const appHtml = path.join(rootDir, 'app', 'dist', 'index.html');
+
+test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools, and live patching', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lhc-mcp-'));
+  const client = new Client({ name: 'test-client', version: '0.1.0' }, {});
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverBin, `--data-dir=${dataDir}`],
+    env: { ...process.env, CANVAS_APP_HTML: appHtml },
+  });
+
+  try {
+    await client.connect(transport);
+
+    const { tools } = await client.listTools();
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+
+    assert.ok(byName.canvas_action);
+    assert.equal(byName.canvas_action._meta?.ui?.resourceUri, 'ui://live-html-canvas/browser.html');
+    assert.equal(byName.canvas_action._meta?.['ui/resourceUri'], 'ui://live-html-canvas/browser.html');
+    assert.deepEqual(byName.canvas_action._meta?.['com.google.antigravity/ui']?.entrypoints, [
+      { type: 'aux_pane', title: 'Live HTML Canvas' },
+    ]);
+
+    assert.ok(byName.canvas_read);
+    assert.deepEqual(byName.app_update_attention._meta?.ui?.visibility, ['app']);
+    assert.deepEqual(byName.app_get_document._meta?.ui?.visibility, ['app']);
+    assert.deepEqual(byName.app_ui_command._meta?.ui?.visibility, ['app']);
+
+    // Check single-file UI resource
+    const { resources } = await client.listResources();
+    assert.ok(resources.some((r) => r.uri === 'ui://live-html-canvas/browser.html'));
+
+    const res = await client.readResource({ uri: 'ui://live-html-canvas/browser.html' });
+    const item = res.contents[0];
+    assert.equal(item.mimeType, 'text/html;profile=mcp-app');
+    assert.ok(typeof item.text === 'string' && item.text.length > 1000);
+    assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
+    assert.ok(!/<script[^>]+src=/i.test(item.text));
+    assert.ok(!/<link[^>]+rel=["']stylesheet["']/i.test(item.text));
+
+    // Call canvas_action with {} (manual launch contract)
+    const opened = await client.callTool({ name: 'canvas_action', arguments: {} });
+    assert.equal(opened.isError, undefined);
+    assert.equal(opened.structuredContent.docVersion, 1);
+    assert.ok(opened.structuredContent.bodyHtml.includes('data-node-id="p-1"'));
+
+    // Replace node p-1
+    const patched = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'replace_node',
+        nodeId: 'p-1',
+        html: '<p>Per MCP-Test gekürzt und aktualisiert.</p>',
+        reason: 'Test-Patch',
+      },
+    });
+    assert.equal(patched.structuredContent.docVersion, 2);
+    assert.equal(patched.structuredContent.historyIndex, 1);
+    assert.equal(patched.structuredContent.historyTotal, 1);
+    assert.equal(patched.structuredContent.maxHistory, 100);
+    assert.equal(patched.structuredContent.diff.focusNodeId, 'p-1');
+    assert.ok(patched.structuredContent.diff.modifiedNodes.length === 1);
+    assert.deepEqual(patched.structuredContent.highlightIds, ['p-1']);
+    assert.ok(patched.structuredContent.bodyHtml.includes('Per MCP-Test gekürzt und aktualisiert.'));
+
+    // Batch delete multiple nodes via nodeIds in one undoable step
+    const batchDeleted = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'delete_node',
+        nodeIds: ['li-1', 'li-2'],
+        reason: 'Batch-Löschung',
+      },
+    });
+    assert.equal(batchDeleted.structuredContent.docVersion, 3);
+    assert.equal(batchDeleted.structuredContent.historyIndex, 2);
+    assert.equal(batchDeleted.structuredContent.diff.removedNodes.length, 2);
+    assert.equal(batchDeleted.structuredContent.diff.focusNodeId, '__ghost__li-1');
+
+    // Read node via canvas_read
+    const readNode = await client.callTool({
+      name: 'canvas_read',
+      arguments: { mode: 'node', nodeId: 'p-1' },
+    });
+    assert.equal(readNode.structuredContent.nodes[0].text, 'Per MCP-Test gekürzt und aktualisiert.');
+
+    // Update attention pointers via app_update_attention
+    const attRes = await client.callTool({
+      name: 'app_update_attention',
+      arguments: {
+        visibleNodeIds: ['h1-1', 'p-1'],
+        hoveredNodeId: 'p-1',
+        selectedNodeIds: ['p-1'],
+        scrollPercent: 10,
+      },
+    });
+    assert.equal(attRes.structuredContent.ok, true);
+    assert.ok(fs.existsSync(path.join(dataDir, 'attention_state.json')));
+
+    // Undo batch delete via app_ui_command
+    const undone = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'undo' },
+    });
+    assert.equal(undone.structuredContent.docVersion, 4);
+    assert.equal(undone.structuredContent.historyIndex, 1);
+    assert.equal(undone.structuredContent.historyTotal, 2);
+    assert.deepEqual(undone.structuredContent.diff.addedIds, ['li-1', 'li-2']);
+    assert.equal(undone.structuredContent.diff.focusNodeId, 'li-1');
+  } finally {
+    await client.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,18 @@
+# Live HTML Canvas — Agenten-Regeln
+
+Wenn in einer Nachricht oder Systeminjektion ein `<canvas_focus ...>`-Block erscheint, beschreibt er den aktuellen Aufmerksamkeits-Zustand des Nutzers im geöffneten **Live HTML Canvas** (Side Panel). Nutze diesen Kontext automatisch für alle deiktischen Bezüge („hier“, „dieser Absatz“, „das Markierte“, „worauf ich zeige“, „was ich gerade sehe“).
+
+## 1. Priorität bei der Bezugsauflösung
+1. **Explizite Markierung (`sel` / `range`):** Hat höchste Priorität. Wenn nur eine Textspanne (`rangeText` bzw. `range`) innerhalb eines Absatzes markiert ist, überarbeite dennoch den gesamten Zielknoten mit `replace_node`, sodass nur die gemeinte Passage bzw. der Absatz gemäß den Kriterien sauber aktualisiert wird.
+2. **Mauszeiger (`hover`):** Wenn nichts explizit markiert ist, verwende `hover` (einschließlich aktuellem oder kürzlich gesetztem Zeiger-Fokus).
+3. **Sichtbarer Ausschnitt (`view`):** Wenn weder Markierung noch Zeiger-Fokus vorliegen oder der Nutzer ausdrücklich nach dem gesamten sichtbaren Ausschnitt fragt („Was steht da drin?“), beziehe dich auf die sichtbaren Knoten in `view`.
+4. **Bei echter Mehrdeutigkeit** (z. B. ein zerstörerischer Befehl wie „lösche das“ ohne Markierung und ohne klaren `hover`): Stelle genau eine kurze Rückfrage mit der konkreten Knoten-ID statt blind zu raten.
+
+## 2. Effiziente Tool-Nutzung (Minimale Latenz & Tokens)
+- **Kein unnötiger Read-Roundtrip:** Wenn das Ziel-HTML bereits im `<canvas_focus>`-Block (oder bei `unchanged="true"` in vorangehenden Schritten derselben Konversation) vollständig vorliegt, rufe **sofort** `canvas_action` mit dem passenden Patch (`replace_node`, `insert_after`, `insert_before`, `delete_node`, `undo`, `redo`) auf. Bei mehreren markierten Knoten zum Löschen bündle sie in einem einzigen Aufruf über `nodeIds`.
+- **Gezieltes Nachladen:** Nur wenn `mode="pure-pointer"` aktiv ist (kein HTML injiziert) oder der Nutzer Inhalte außerhalb des Fokus-Knotens abfragt, rufe gezielt `canvas_read` (`mode="node"` / `mode="nodes"` / `mode="outline"` / `mode="search"`) auf.
+- Alle sichtbaren Änderungen im Dokument laufen über `canvas_action`, damit das Side Panel automatisch in-place aktualisiert wird.
+
+## 3. Sprachfreundliche Antworten (Voice Mode)
+- Antworte kurz, präzise und natürlich. Bestätige in einem knappen Satz, *was* inhaltlich geändert wurde (z. B. „Ich habe Absatz p-4 gestrafft und auf drei Bulletpoints umgestellt.“).
+- Lies niemals rohen HTML-Code oder Tags vor, es sei denn, der Nutzer bittet ausdrücklich um den Wortlaut oder HTML-Quelltext.
