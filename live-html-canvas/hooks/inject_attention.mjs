@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000;
-const HOVER_RECENT_WINDOW_MS = 3000;
+const HOVER_RECENT_WINDOW_MS = 8000;
 const MAX_SNIPPET_CHARS = 1200;
 
 function writeOut(obj) {
@@ -114,11 +114,22 @@ async function main() {
     att.textRange && typeof att.textRange.nodeId === 'string' ? att.textRange : null;
   const rangeStr = rangeObj ? `${rangeObj.nodeId}:${rangeObj.start}-${rangeObj.end}` : '';
 
+  const recentTrail = Array.isArray(att.hoverTrail)
+    ? att.hoverTrail.filter((e) => e && typeof e.nodeId === 'string' && typeof e.at === 'number' && now - e.at <= 15000)
+    : [];
+
   const attrs = [
     `v="${xmlAttrEscape(att.docVersion ?? 1)}"`,
     `view="${xmlAttrEscape(buildViewSummary(att))}"`,
   ];
   if (effectiveHover) attrs.push(`hover="${xmlAttrEscape(effectiveHover)}"`);
+  if (recentTrail.length >= 2) {
+    const trailStr = recentTrail
+      .slice(-4)
+      .map((e) => `${e.nodeId}(-${((now - e.at) / 1000).toFixed(1)}s)`)
+      .join(' -> ');
+    attrs.push(`trail="${xmlAttrEscape(trailStr)}"`);
+  }
   if (selected.length > 0) attrs.push(`sel="${xmlAttrEscape(selected.join(','))}"`);
   if (rangeStr) attrs.push(`range="${xmlAttrEscape(rangeStr)}"`);
 
@@ -134,6 +145,8 @@ async function main() {
   let primaryFocusIds = [];
   if (selected.length > 0) {
     primaryFocusIds = selected.slice(0, 2);
+  } else if (recentTrail.length >= 2) {
+    primaryFocusIds = Array.from(new Set(recentTrail.slice(-4).map((e) => e.nodeId)));
   } else if (effectiveHover) {
     primaryFocusIds = [effectiveHover];
   } else if (att.primaryNodeId) {

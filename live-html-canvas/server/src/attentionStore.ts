@@ -9,6 +9,11 @@ export interface TextRangePointer {
   end: number;
 }
 
+export interface HoverTrailEntry {
+  nodeId: string;
+  at: number;
+}
+
 export interface AttentionState {
   updatedAt: number;
   docVersion: number;
@@ -19,6 +24,7 @@ export interface AttentionState {
   hoveredNodeId: string | null;
   recentHoveredNodeId: string | null;
   recentHoveredAt: number | null;
+  hoverTrail: HoverTrailEntry[];
   selectedNodeIds: string[];
   textRange: TextRangePointer | null;
   mode: AttentionMode;
@@ -33,6 +39,7 @@ export interface AttentionUpdateInput {
   hoveredNodeId?: string | null;
   recentHoveredNodeId?: string | null;
   recentHoveredAt?: number | null;
+  hoverTrail?: HoverTrailEntry[];
   selectedNodeIds?: string[];
   textRange?: TextRangePointer | null;
   mode?: AttentionMode;
@@ -89,6 +96,7 @@ export class AttentionStore {
             hoveredNodeId: sanitizeId(parsed.hoveredNodeId),
             recentHoveredNodeId: sanitizeId(parsed.recentHoveredNodeId),
             recentHoveredAt: typeof parsed.recentHoveredAt === 'number' ? parsed.recentHoveredAt : null,
+            hoverTrail: this.sanitizeTrail(parsed.hoverTrail),
             selectedNodeIds: sanitizeIdList(parsed.selectedNodeIds, 20),
             textRange: this.sanitizeRange(parsed.textRange),
             mode: parsed.mode === 'pure-pointer' ? 'pure-pointer' : 'delta',
@@ -109,10 +117,27 @@ export class AttentionStore {
       hoveredNodeId: null,
       recentHoveredNodeId: null,
       recentHoveredAt: null,
+      hoverTrail: [],
       selectedNodeIds: [],
       textRange: null,
       mode: 'delta',
     };
+  }
+
+  private sanitizeTrail(raw: unknown): HoverTrailEntry[] {
+    if (!Array.isArray(raw)) return [];
+    const out: HoverTrailEntry[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      const nodeId = sanitizeId(obj.nodeId);
+      const at = typeof obj.at === 'number' && Number.isFinite(obj.at) ? obj.at : 0;
+      if (nodeId && at > 0) {
+        out.push({ nodeId, at });
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
   }
 
   private sanitizeRange(raw: unknown): TextRangePointer | null {
@@ -162,6 +187,10 @@ export class AttentionStore {
         input.recentHoveredAt !== undefined
           ? (typeof input.recentHoveredAt === 'number' ? input.recentHoveredAt : null)
           : this.state.recentHoveredAt,
+      hoverTrail:
+        input.hoverTrail !== undefined
+          ? this.sanitizeTrail(input.hoverTrail)
+          : this.state.hoverTrail,
       selectedNodeIds:
         input.selectedNodeIds !== undefined
           ? sanitizeIdList(input.selectedNodeIds, 20)

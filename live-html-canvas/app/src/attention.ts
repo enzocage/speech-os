@@ -8,6 +8,11 @@ export interface TextRangePointer {
   end: number;
 }
 
+export interface HoverTrailEntry {
+  nodeId: string;
+  at: number;
+}
+
 export interface AttentionSnapshot {
   docVersion: number;
   scrollPercent: number;
@@ -17,6 +22,7 @@ export interface AttentionSnapshot {
   hoveredNodeId: string | null;
   recentHoveredNodeId: string | null;
   recentHoveredAt: number | null;
+  hoverTrail: HoverTrailEntry[];
   selectedNodeIds: string[];
   textRange: TextRangePointer | null;
   mode: AttentionMode;
@@ -27,9 +33,9 @@ export interface AttentionTrackerCallbacks {
 }
 
 const HEADING_TAGS = new Set(['H1', 'H2', 'H3']);
-const HOVER_DWELL_MS = 150;
-const HOVER_HISTORY_MS = 3000;
-const DEBOUNCE_SCROLL_HOVER_MS = 180;
+const HOVER_DWELL_MS = 80;
+const HOVER_HISTORY_MS = 8000;
+const DEBOUNCE_SCROLL_HOVER_MS = 40;
 
 export class AttentionTracker {
   private docVersion = 1;
@@ -41,6 +47,7 @@ export class AttentionTracker {
   private hoveredNodeId: string | null = null;
   private recentHoveredNodeId: string | null = null;
   private recentHoveredAt: number | null = null;
+  private hoverTrail: HoverTrailEntry[] = [];
   private selectedNodeIds: string[] = [];
   private textRange: TextRangePointer | null = null;
 
@@ -135,6 +142,7 @@ export class AttentionTracker {
         ? { id: this.recentHoveredNodeId, at: this.recentHoveredAt }
         : { id: null, at: null };
 
+    const recentTrail = this.hoverTrail.filter((entry) => now - entry.at <= 15000);
     return {
       docVersion: this.docVersion,
       scrollPercent: this.scrollPercent,
@@ -144,6 +152,7 @@ export class AttentionTracker {
       hoveredNodeId: this.hoveredNodeId,
       recentHoveredNodeId: recentValid.id,
       recentHoveredAt: recentValid.at,
+      hoverTrail: recentTrail,
       selectedNodeIds: this.selectedNodeIds,
       textRange: this.textRange,
       mode: this.mode,
@@ -250,8 +259,17 @@ export class AttentionTracker {
         this.hoverDwellTimer = null;
         this.hoveredNodeId = this.pendingHoverId;
         if (this.hoveredNodeId) {
+          const ts = Date.now();
           this.recentHoveredNodeId = this.hoveredNodeId;
-          this.recentHoveredAt = Date.now();
+          this.recentHoveredAt = ts;
+          const trimmed = this.hoverTrail.filter((entry) => ts - entry.at <= 15000);
+          const last = trimmed[trimmed.length - 1];
+          if (!last || last.nodeId !== this.hoveredNodeId) {
+            trimmed.push({ nodeId: this.hoveredNodeId, at: ts });
+          } else {
+            last.at = ts;
+          }
+          this.hoverTrail = trimmed.slice(-8);
         }
         this.emitUiState();
         this.scheduleFlush(false);
@@ -271,7 +289,7 @@ export class AttentionTracker {
       this.recentHoveredAt = Date.now();
       this.hoveredNodeId = null;
       this.emitUiState();
-      this.scheduleFlush(false);
+      this.scheduleFlush(true);
     }
   };
 

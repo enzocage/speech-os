@@ -324,6 +324,14 @@ export function createCanvasServer(dataDir: string): {
         hoveredNodeId: z.string().nullable().optional(),
         recentHoveredNodeId: z.string().nullable().optional(),
         recentHoveredAt: z.number().nullable().optional(),
+        hoverTrail: z
+          .array(
+            z.object({
+              nodeId: z.string(),
+              at: z.number(),
+            }),
+          )
+          .optional(),
         selectedNodeIds: z.array(z.string()).optional(),
         textRange: z
           .object({
