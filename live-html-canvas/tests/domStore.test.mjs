@@ -218,3 +218,49 @@ test('DomStore restoreCurrentVersion promotes old state as new head while preser
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('DomStore loadFile imports Markdown (.md) with frontmatter, GFM tables, task lists, and XSS sanitization without binding .md as HTML sourceFile', () => {
+  const dir = makeTempDir('lhc-md-');
+  try {
+    const mdPath = path.join(dir, 'notizen.md');
+    fs.writeFileSync(
+      mdPath,
+      [
+        '---',
+        'title: "Konzept Entwurf"',
+        'author: Felix',
+        '---',
+        '',
+        '# Überschrift Eins',
+        '',
+        'Ein Absatz mit **Fett**, `Code` und <script>alert(1)</script>.',
+        '',
+        '| Spalte A | Spalte B |',
+        '| --- | --- |',
+        '| Wert 1 | Wert 2 |',
+        '',
+        '- [x] Erledigter Punkt',
+        '- [ ] Offener Punkt',
+        '',
+        '> Wichtiges Zitat',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const store = new DomStore(path.join(dir, 'data'));
+    const loaded = store.loadFile(mdPath);
+    assert.equal(loaded.state.title, 'Konzept Entwurf');
+    // Must not bind sourceFile to .md so Ctrl+S doesn't overwrite Markdown with HTML.
+    assert.equal(loaded.state.sourceFile, null);
+    assert.ok(loaded.state.bodyHtml.includes('<h1 data-node-id="h1-1">Überschrift Eins</h1>'));
+    assert.ok(loaded.state.bodyHtml.includes('<strong>Fett</strong>'));
+    assert.ok(loaded.state.bodyHtml.includes('<table data-node-id="table-1">'));
+    assert.ok(loaded.state.bodyHtml.includes('☑'));
+    assert.ok(loaded.state.bodyHtml.includes('☐'));
+    assert.ok(loaded.state.bodyHtml.includes('<blockquote data-node-id="blockquote-1">'));
+    assert.ok(!loaded.state.bodyHtml.includes('<script'));
+    assert.ok(!loaded.state.bodyHtml.includes('author: Felix'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

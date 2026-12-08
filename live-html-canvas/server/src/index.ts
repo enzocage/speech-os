@@ -15,6 +15,7 @@ import { DomStore, MAX_HISTORY, type MutationResult } from './domStore.js';
 
 export { AttentionStore } from './attentionStore.js';
 export { DomStore } from './domStore.js';
+export { isMarkdownFileName, markdownToHtml } from '../../shared/markdown.js';
 
 export const APP_URI = 'ui://live-html-canvas/browser.html';
 const MAX_INLINE_HTML_BYTES = 350_000;
@@ -126,8 +127,8 @@ function openNativeFileDialog(
           '$owner.Activate()',
           '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
           '$dlg.AutoUpgradeEnabled = $true',
-          "$dlg.Title = 'HTML-Dokument im Explorer öffnen'",
-          "$dlg.Filter = 'HTML-Dateien (*.html;*.htm)|*.html;*.htm|Alle Dateien (*.*)|*.*'",
+          "$dlg.Title = 'HTML- oder Markdown-Dokument im Explorer öffnen'",
+          "$dlg.Filter = 'HTML & Markdown (*.html;*.htm;*.md;*.markdown)|*.html;*.htm;*.md;*.markdown|HTML-Dateien (*.html;*.htm)|*.html;*.htm|Markdown-Dateien (*.md;*.markdown)|*.md;*.markdown|Alle Dateien (*.*)|*.*'",
           '$dlg.CheckFileExists = $true',
           `$dlg.InitialDirectory = '${initDir}'`,
           '$res = $dlg.ShowDialog($owner)',
@@ -364,7 +365,7 @@ export function createCanvasServer(dataDir: string): {
         filePath: z
           .string()
           .optional()
-          .describe('Lokaler Dateipfad für load_file oder save_file.'),
+          .describe('Lokaler Dateipfad (.html, .htm, .md, .markdown) für load_file oder save_file.'),
         driveFileId: z
           .string()
           .nullable()

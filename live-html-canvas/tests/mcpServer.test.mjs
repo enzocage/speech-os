@@ -70,7 +70,8 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.match(item.text, /<div[^>]*id="drive-bar"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-help-toggle"[^>]*>\? Hilfe<\/button>/);
     assert.match(item.text, /<div[^>]*id="help-overlay"[^>]*\bhidden\b/);
-    assert.match(item.text, /<input[^>]*id="file-input-html"[^>]*type="file"/);
+    assert.match(item.text, /<input[^>]*id="file-input-html"[^>]*type="file"[^>]*accept="[^"]*\.md[^"]*"/);
+    assert.match(item.text, /id="drop-overlay"[^>]*>HTML- oder Markdown-Datei hier ablegen zum Laden</);
     assert.match(item.text, /<aside[^>]*id="focus-ruler"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-search-toggle"[^>]*>Suchen<\/button>/);
     assert.match(item.text, /<button[^>]*id="btn-toc-toggle"[^>]*>Inhalt<\/button>/);
@@ -262,6 +263,19 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(loadedDisk.isError, undefined);
     assert.equal(loadedDisk.structuredContent.sourceFile, diskPath);
     assert.ok(loadedDisk.structuredContent.bodyHtml.includes('Hallo Disk'));
+
+    // Load Markdown file via canvas_action load_file
+    const mdPath = path.join(dataDir, 'import.md');
+    fs.writeFileSync(mdPath, '# Markdown Titel\n\nAbsatz aus **Markdown**.\n\n- [ ] Offener Punkt\n', 'utf8');
+    const loadedMd = await client.callTool({
+      name: 'canvas_action',
+      arguments: { action: 'load_file', filePath: mdPath },
+    });
+    assert.equal(loadedMd.isError, undefined);
+    assert.equal(loadedMd.structuredContent.title, 'Markdown Titel');
+    assert.equal(loadedMd.structuredContent.sourceFile, null);
+    assert.ok(loadedMd.structuredContent.bodyHtml.includes('<strong>Markdown</strong>'));
+    assert.ok(loadedMd.structuredContent.bodyHtml.includes('☐'));
 
     // Keyword search & replace: single occurrence via app_ui_command, then replaceAll via canvas_action
     await client.callTool({

@@ -19,7 +19,7 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
    - `action: "delete_node"` (`nodeId` or `nodeIds`, optional `reason`): Removes one or multiple block nodes in a single undoable step.
    - `action: "undo"` / `"redo"`: Steps backward/forward through up to 100 persisted revisions with visual diff highlights.
    - `action: "load_html"` (`html`, optional `title`): Replaces the active document with new HTML.
-   - `action: "load_file"` (`filePath`, optional `driveFileId`, `driveFileName`): Loads a local `.html` file from disk into the canvas (and optionally links it to a Google Drive file ID).
+   - `action: "load_file"` (`filePath`, optional `driveFileId`, `driveFileName`): Loads a local `.html` or `.md`/`.markdown` file from disk into the canvas (converting Markdown to clean semantic HTML automatically, and optionally linking it to a Google Drive file ID).
    - `action: "save_file"` (optional `filePath`): Writes the normalized HTML document back to `filePath` (or the previously loaded `sourceFile`).
    - `action: "set_drive_meta"` (`driveFileId`, optional `driveFileName`): Links or unlinks the active document with a Google Drive file ID for 1-click updates.
    - `action: "replace_text"` (`query`, `replacement`, optional `matchCase`, `wholeWord`, `replaceAll`, `reason`): Safely searches and replaces text inside HTML text nodes in one undoable step.

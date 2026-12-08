@@ -12,5 +12,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["server/src/**/*.ts", "app/src/**/*.ts"]
+  "include": ["server/src/**/*.ts", "app/src/**/*.ts", "shared/**/*.ts"]
 }

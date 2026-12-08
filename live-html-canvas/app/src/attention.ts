@@ -198,11 +198,24 @@ export class AttentionTracker {
   }
 
   private recomputeViewport(): void {
-    const maxScroll = Math.max(1, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
-    this.scrollPercent = Math.max(0, Math.min(100, Math.round((this.scrollEl.scrollTop / maxScroll) * 100)));
+    const isMultiCol = this.scrollEl.classList.contains('is-multi-column');
+    if (isMultiCol) {
+      const maxScrollX = Math.max(0, this.scrollEl.scrollWidth - this.scrollEl.clientWidth);
+      this.scrollPercent =
+        maxScrollX <= 1
+          ? 0
+          : Math.max(0, Math.min(100, Math.round((this.scrollEl.scrollLeft / maxScrollX) * 100)));
+    } else {
+      const maxScrollY = Math.max(1, this.scrollEl.scrollHeight - this.scrollEl.clientHeight);
+      this.scrollPercent = Math.max(
+        0,
+        Math.min(100, Math.round((this.scrollEl.scrollTop / maxScrollY) * 100)),
+      );
+    }
 
     const scrollRect = this.scrollEl.getBoundingClientRect();
     const readingLineY = scrollRect.top + scrollRect.height * 0.35;
+    const readingLineX = scrollRect.left + scrollRect.width * 0.35;
 
     const allNodes = Array.from(this.bodyEl.querySelectorAll<HTMLElement>('[data-node-id]'));
     const visible: string[] = [];
@@ -214,15 +227,30 @@ export class AttentionTracker {
       const id = el.dataset.nodeId;
       if (!id) continue;
       const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) continue;
 
-      if (HEADING_TAGS.has(el.tagName) && rect.top <= scrollRect.top + scrollRect.height * 0.45) {
-        latestHeading = id;
+      if (HEADING_TAGS.has(el.tagName)) {
+        if (isMultiCol) {
+          if (rect.left <= scrollRect.left + scrollRect.width * 0.45) {
+            latestHeading = id;
+          }
+        } else if (rect.top <= scrollRect.top + scrollRect.height * 0.45) {
+          latestHeading = id;
+        }
       }
 
-      if (this.intersectionEntries.has(id) || (rect.bottom > scrollRect.top && rect.top < scrollRect.bottom)) {
+      const intersectsY = rect.bottom > scrollRect.top && rect.top < scrollRect.bottom;
+      const intersectsX = rect.right > scrollRect.left + 2 && rect.left < scrollRect.right - 2;
+      const isVisible = isMultiCol
+        ? intersectsX && intersectsY
+        : this.intersectionEntries.has(id) || intersectsY;
+
+      if (isVisible) {
         visible.push(id);
         const centerY = rect.top + rect.height / 2;
-        const dist = Math.abs(centerY - readingLineY);
+        const dist = isMultiCol
+          ? Math.hypot((rect.left + rect.width / 2 - readingLineX) * 0.65, centerY - readingLineY)
+          : Math.abs(centerY - readingLineY);
         if (dist < bestDist) {
           bestDist = dist;
           bestPrimary = id;

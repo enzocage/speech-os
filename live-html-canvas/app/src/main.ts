@@ -5,6 +5,7 @@ import {
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
 import { AttentionTracker, type AttentionMode, type AttentionSnapshot } from './attention.js';
+import { isMarkdownFileName, markdownToHtml } from '../../shared/markdown.js';
 import './styles.css';
 
 interface DiffSegment {
@@ -129,6 +130,7 @@ const btnFontInc = document.getElementById('btn-font-inc') as HTMLButtonElement;
 const btnColDec = document.getElementById('btn-col-dec') as HTMLButtonElement;
 const btnColMode = document.getElementById('btn-col-mode') as HTMLButtonElement;
 const btnColInc = document.getElementById('btn-col-inc') as HTMLButtonElement;
+const columnBackdropEl = document.getElementById('column-backdrop')!;
 const columnHandlesEl = document.getElementById('column-handles')!;
 const btnToggleSound = document.getElementById('btn-toggle-sound') as HTMLButtonElement;
 const btnMode = document.getElementById('btn-mode') as HTMLButtonElement;
@@ -217,20 +219,29 @@ const VIEW_PREFS_KEY = 'lhc_view_prefs_v1';
 const FONT_SCALE_MIN = 0.6;
 const FONT_SCALE_MAX = 2.0;
 const FONT_SCALE_STEP = 0.1;
+const MULTI_COL_AUTO_MIN_SCALE = 0.84;
+const MULTI_COL_AUTO_MAX_SCALE = 1.55;
 const COL_MIN = 1;
 const COL_MAX = 12;
-const COL_GAP_PX = 24;
+const COL_GAP_PX = 18;
 const MIN_COL_WIDTH_PX = 220;
 const DEFAULT_COL_WIDTH_PX = 440;
 
 let fontScale = 1.0;
+let effectiveFontScale = 1.0;
+let fontFitMode: 'auto' | 'manual' = 'auto';
 let columnMode: 'auto' | 'manual' = 'auto';
 let manualColumns = 1;
 let targetColWidthPx = DEFAULT_COL_WIDTH_PX;
 let effectiveColumns = 1;
+let computedColWidthPx = DEFAULT_COL_WIDTH_PX;
 let isDraggingColumnHandle = false;
+let isFittingFontScale = false;
 let lastObservedScrollWidth = 0;
+let lastObservedScrollHeight = 0;
 let lastObservedBodyHeight = 0;
+let focusRulerViewportEl: HTMLElement | null = null;
+let rulerScrollRafPending = false;
 
 function loadViewPrefs(): void {
   try {
@@ -238,12 +249,16 @@ function loadViewPrefs(): void {
     if (!raw) return;
     const parsed = JSON.parse(raw) as {
       fontScale?: number;
+      fontFitMode?: 'auto' | 'manual';
       columnMode?: 'auto' | 'manual';
       manualColumns?: number;
       targetColWidthPx?: number;
     };
     if (typeof parsed.fontScale === 'number' && Number.isFinite(parsed.fontScale)) {
       fontScale = Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, Math.round(parsed.fontScale * 10) / 10));
+    }
+    if (parsed.fontFitMode === 'auto' || parsed.fontFitMode === 'manual') {
+      fontFitMode = parsed.fontFitMode;
     }
     if (parsed.columnMode === 'auto' || parsed.columnMode === 'manual') {
       columnMode = parsed.columnMode;
@@ -263,21 +278,114 @@ function saveViewPrefs(): void {
   try {
     window.localStorage.setItem(
       VIEW_PREFS_KEY,
-      JSON.stringify({ fontScale, columnMode, manualColumns, targetColWidthPx }),
+      JSON.stringify({ fontScale, fontFitMode, columnMode, manualColumns, targetColWidthPx }),
     );
   } catch {
     // Ignore storage access errors in sandboxed iframes.
   }
 }
 
-function applyFontScale(nextScale: number, save = true): void {
+function applyEffectiveFontScaleToDom(): void {
+  bodyEl.style.setProperty('--canvas-font-scale', String(effectiveFontScale));
+  const pct = Math.round(effectiveFontScale * 100);
+  const isAutoMulti = effectiveColumns > 1 && fontFitMode === 'auto';
+  btnFontReset.textContent = isAutoMulti ? `Auto ${pct}%` : `${pct}%`;
+  btnFontReset.title = isAutoMulti
+    ? 'Automatische Schriftgröße für optimale Viewport-Ausnutzung (Klick / Strg+0: Auto-Reset)'
+    : 'Textgröße auf Auto / 100 % zurücksetzen (Strg+0)';
+  btnFontReset.classList.toggle('btn-accent', fontFitMode === 'manual' && Math.abs(fontScale - 1.0) > 0.001);
+  btnFontDec.disabled = effectiveFontScale <= FONT_SCALE_MIN + 0.001;
+  btnFontInc.disabled = effectiveFontScale >= FONT_SCALE_MAX - 0.001;
+}
+
+function fitMultiColumnFontScale(): void {
+  if (effectiveColumns <= 1 || fontFitMode === 'manual' || !bodyEl.childElementCount) {
+    effectiveFontScale = fontScale;
+    applyEffectiveFontScaleToDom();
+    return;
+  }
+
+  const availW = scrollEl.clientWidth;
+  const availH = scrollEl.clientHeight;
+  if (availW < 240 || availH < 180) {
+    effectiveFontScale = fontScale;
+    applyEffectiveFontScaleToDom();
+    return;
+  }
+
+  isFittingFontScale = true;
+  const prevScrollLeft = scrollEl.scrollLeft;
+  columnBackdropEl.hidden = true;
+  columnBackdropEl.style.width = '0px';
+  try {
+    const measureOverflowWidthAt = (scale: number): number => {
+      bodyEl.style.setProperty('--canvas-font-scale', scale.toFixed(3));
+      return scrollEl.scrollWidth;
+    };
+
+    const baseScale = Math.max(MULTI_COL_AUTO_MIN_SCALE, Math.min(MULTI_COL_AUTO_MAX_SCALE, fontScale));
+    const baseW = measureOverflowWidthAt(baseScale);
+
+    if (baseW <= availW + 2) {
+      // Short/medium document that fits within the visible columns: scale up cleanly while still fitting without horizontal scroll.
+      const maxW = measureOverflowWidthAt(MULTI_COL_AUTO_MAX_SCALE);
+      if (maxW <= availW + 2) {
+        effectiveFontScale = MULTI_COL_AUTO_MAX_SCALE;
+      } else {
+        let lo = baseScale;
+        let hi = MULTI_COL_AUTO_MAX_SCALE;
+        for (let i = 0; i < 6; i += 1) {
+          const mid = (lo + hi) / 2;
+          if (measureOverflowWidthAt(mid) <= availW + 2) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        effectiveFontScale = Math.round(lo * 50) / 50;
+      }
+    } else if (baseW > availW + 2 && baseW <= availW * 1.38) {
+      // Near-fit document: gently scale down within the readable floor if it eliminates the tiny overflow column.
+      const minScale = Math.min(baseScale, MULTI_COL_AUTO_MIN_SCALE);
+      const minW = measureOverflowWidthAt(minScale);
+      if (minW <= availW + 2) {
+        let lo = minScale;
+        let hi = baseScale;
+        for (let i = 0; i < 6; i += 1) {
+          const mid = (lo + hi) / 2;
+          if (measureOverflowWidthAt(mid) <= availW + 2) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        effectiveFontScale = Math.round(lo * 50) / 50;
+      } else {
+        effectiveFontScale = baseScale;
+      }
+    } else {
+      // Long document spanning multiple columns: keep comfortable readable size and scroll horizontally across columns.
+      effectiveFontScale = baseScale;
+    }
+
+    applyEffectiveFontScaleToDom();
+    lastObservedBodyHeight = bodyEl.offsetHeight;
+    scrollEl.scrollLeft = prevScrollLeft;
+  } finally {
+    isFittingFontScale = false;
+  }
+}
+
+function applyFontScale(nextScale: number, save = true, mode: 'auto' | 'manual' = 'manual'): void {
   const clamped = Math.max(FONT_SCALE_MIN, Math.min(FONT_SCALE_MAX, Math.round(nextScale * 10) / 10));
   fontScale = clamped;
-  bodyEl.style.setProperty('--canvas-font-scale', String(fontScale));
-  const pct = Math.round(fontScale * 100);
-  btnFontReset.textContent = `${pct}%`;
-  btnFontDec.disabled = fontScale <= FONT_SCALE_MIN + 0.001;
-  btnFontInc.disabled = fontScale >= FONT_SCALE_MAX - 0.001;
+  fontFitMode = mode;
+  if (mode === 'auto') {
+    fitMultiColumnFontScale();
+  } else {
+    effectiveFontScale = fontScale;
+    applyEffectiveFontScaleToDom();
+  }
   if (save) {
     saveViewPrefs();
   }
@@ -288,12 +396,15 @@ function applyFontScale(nextScale: number, save = true): void {
 }
 
 function computeAvailableBodyWidth(): number {
+  const innerW = scrollEl.clientWidth - 28;
+  if (innerW > 120) return innerW;
   const bodyW = bodyEl.clientWidth;
   if (bodyW > 0) return bodyW;
   return Math.max(240, scrollEl.clientWidth - 38);
 }
 
 function applyColumnLayout(options?: { save?: boolean; skipHandles?: boolean }): void {
+  const prevEffective = effectiveColumns;
   const avail = computeAvailableBodyWidth();
   if (columnMode === 'auto') {
     effectiveColumns = Math.max(
@@ -304,14 +415,36 @@ function applyColumnLayout(options?: { save?: boolean; skipHandles?: boolean }):
     effectiveColumns = Math.max(COL_MIN, Math.min(COL_MAX, manualColumns));
   }
 
+  const isMulti = effectiveColumns > 1;
+  computedColWidthPx = isMulti
+    ? (avail - (effectiveColumns - 1) * COL_GAP_PX) / effectiveColumns
+    : avail;
+
   bodyEl.style.setProperty('--canvas-columns', String(effectiveColumns));
   bodyEl.style.setProperty('--canvas-col-gap', `${COL_GAP_PX}px`);
-  bodyEl.classList.toggle('is-multi-column', effectiveColumns > 1);
+  if (isMulti) {
+    // Subtract 1px so CSS column-count:auto reliably resolves to exact effectiveColumns across subpixel widths.
+    bodyEl.style.setProperty('--canvas-col-width', `${Math.max(120, computedColWidthPx - 1).toFixed(2)}px`);
+  } else {
+    bodyEl.style.removeProperty('--canvas-col-width');
+  }
+  bodyEl.classList.toggle('is-multi-column', isMulti);
+  scrollEl.classList.toggle('is-multi-column', isMulti);
+
+  if (isMulti && prevEffective <= 1) {
+    scrollEl.scrollTop = 0;
+  } else if (!isMulti && prevEffective > 1) {
+    scrollEl.scrollLeft = 0;
+  }
 
   btnColMode.textContent = columnMode === 'auto' ? `Auto (${effectiveColumns})` : `${effectiveColumns} Sp.`;
   btnColMode.classList.toggle('btn-accent', columnMode === 'manual');
   btnColDec.disabled = effectiveColumns <= COL_MIN;
   btnColInc.disabled = effectiveColumns >= COL_MAX;
+
+  if (!isDraggingColumnHandle) {
+    fitMultiColumnFontScale();
+  }
 
   if (options?.save) {
     saveViewPrefs();
@@ -321,6 +454,8 @@ function applyColumnLayout(options?: { save?: boolean; skipHandles?: boolean }):
       renderColumnHandles();
       renderFocusRuler();
     });
+  } else {
+    renderColumnBackdrop();
   }
 }
 
@@ -386,6 +521,7 @@ function bindColumnHandleDrag(
       handle.removeEventListener('pointerup', onUp);
       handle.removeEventListener('pointercancel', onUp);
       saveViewPrefs();
+      fitMultiColumnFontScale();
       renderColumnHandles();
       renderFocusRuler();
     };
@@ -396,32 +532,94 @@ function bindColumnHandleDrag(
   });
 }
 
+function renderColumnBackdrop(): void {
+  columnBackdropEl.innerHTML = '';
+  columnBackdropEl.style.width = '0px';
+  columnBackdropEl.style.height = '0px';
+
+  if (effectiveColumns < 2) {
+    columnBackdropEl.hidden = true;
+    return;
+  }
+
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const bodyRect = bodyEl.getBoundingClientRect();
+  if (bodyRect.width < 120) {
+    columnBackdropEl.hidden = true;
+    return;
+  }
+
+  const bodyOffsetLeft = bodyRect.left - scrollRect.left + scrollEl.scrollLeft;
+  const bodyOffsetTop = Math.max(0, bodyRect.top - scrollRect.top + scrollEl.scrollTop);
+  const actualColW = Math.max(120, (bodyRect.width - (effectiveColumns - 1) * COL_GAP_PX) / effectiveColumns);
+  const colStep = actualColW + COL_GAP_PX;
+  const contentWidth = Math.max(scrollEl.clientWidth, scrollEl.scrollWidth);
+  const contentHeight = Math.max(120, bodyRect.height);
+
+  const totalCols = Math.max(
+    effectiveColumns,
+    Math.round((contentWidth - bodyOffsetLeft * 2 + COL_GAP_PX) / colStep),
+  );
+
+  columnBackdropEl.style.top = `${bodyOffsetTop.toFixed(1)}px`;
+  columnBackdropEl.style.width = `${contentWidth}px`;
+  columnBackdropEl.style.height = `${contentHeight.toFixed(1)}px`;
+
+  const halfGap = COL_GAP_PX / 2;
+  for (let i = 1; i < totalCols; i += 2) {
+    const left = bodyOffsetLeft + i * colStep - halfGap;
+    const width = actualColW + COL_GAP_PX;
+    const stripe = document.createElement('div');
+    stripe.className = 'col-backdrop-stripe';
+    stripe.style.left = `${left.toFixed(1)}px`;
+    stripe.style.width = `${width.toFixed(1)}px`;
+    columnBackdropEl.appendChild(stripe);
+  }
+
+  columnBackdropEl.hidden = false;
+}
+
 function renderColumnHandles(): void {
   if (isDraggingColumnHandle) return;
   columnHandlesEl.innerHTML = '';
+  columnHandlesEl.style.width = '0px';
+  renderColumnBackdrop();
 
   const scrollRect = scrollEl.getBoundingClientRect();
   const bodyRect = bodyEl.getBoundingClientRect();
   if (bodyRect.width < 120) return;
 
-  const contentHeight = Math.max(scrollEl.clientHeight, bodyEl.offsetHeight + 24);
-  columnHandlesEl.style.height = `${contentHeight}px`;
-
   const bodyOffsetLeft = bodyRect.left - scrollRect.left + scrollEl.scrollLeft;
-  const bodyWidth = bodyRect.width;
 
   if (effectiveColumns >= 2) {
-    const colW = (bodyWidth - (effectiveColumns - 1) * COL_GAP_PX) / effectiveColumns;
-    for (let i = 1; i < effectiveColumns; i += 1) {
+    const colW = Math.max(120, computedColWidthPx);
+    const colStep = colW + COL_GAP_PX;
+    const contentWidth = Math.max(scrollEl.clientWidth, scrollEl.scrollWidth);
+    const contentHeight = Math.max(120, scrollEl.clientHeight - 16);
+    columnHandlesEl.style.width = `${contentWidth}px`;
+    columnHandlesEl.style.height = `${contentHeight}px`;
+
+    const totalCols = Math.max(
+      effectiveColumns,
+      Math.round((contentWidth - bodyOffsetLeft * 2 + COL_GAP_PX) / colStep),
+    );
+    const firstVisibleCol = Math.max(0, Math.floor(scrollEl.scrollLeft / colStep));
+
+    for (let i = 1; i < totalCols; i += 1) {
       const x = bodyOffsetLeft + i * colW + (i - 0.5) * COL_GAP_PX;
       const handle = document.createElement('div');
       handle.className = 'col-resizer-handle';
       handle.style.left = `${x.toFixed(1)}px`;
       handle.title = `Spaltenbreite per Maus anpassen (${Math.round(colW)} px · Doppelklick: Auto)`;
-      bindColumnHandleDrag(handle, i, false);
+      const relativeDivider = Math.max(1, i - firstVisibleCol);
+      bindColumnHandleDrag(handle, relativeDivider, false);
       columnHandlesEl.appendChild(handle);
     }
   } else {
+    const contentHeight = Math.max(scrollEl.clientHeight, bodyEl.offsetHeight + 24);
+    columnHandlesEl.style.width = '';
+    columnHandlesEl.style.height = `${contentHeight}px`;
+    const bodyWidth = bodyRect.width;
     const edgeHandle = document.createElement('div');
     edgeHandle.className = 'col-resizer-handle is-edge';
     edgeHandle.style.left = `${(bodyOffsetLeft + bodyWidth - 2).toFixed(1)}px`;
@@ -629,8 +827,101 @@ function highlightQuotesInElement(el: HTMLElement, quotes: string[]): void {
   }
 }
 
+interface ColumnFragment {
+  colIndex: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+function getElementColumnFragments(el: HTMLElement): ColumnFragment[] {
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const bodyRect = bodyEl.getBoundingClientRect();
+  const bodyOffsetLeft = bodyRect.left - scrollRect.left + scrollEl.scrollLeft;
+  const colStep = Math.max(120, computedColWidthPx) + COL_GAP_PX;
+
+  const rawRects = Array.from(el.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+  const rects = rawRects.length > 0 ? rawRects : [el.getBoundingClientRect()];
+
+  const byCol = new Map<number, ColumnFragment>();
+  for (const r of rects) {
+    if (r.width <= 0 && r.height <= 0) continue;
+    const left = r.left - scrollRect.left + scrollEl.scrollLeft;
+    const right = r.right - scrollRect.left + scrollEl.scrollLeft;
+    const top = r.top - scrollRect.top;
+    const bottom = r.bottom - scrollRect.top;
+    const colIndex = Math.max(0, Math.floor((left - bodyOffsetLeft + COL_GAP_PX * 0.5) / colStep));
+
+    const existing = byCol.get(colIndex);
+    if (existing) {
+      existing.left = Math.min(existing.left, left);
+      existing.right = Math.max(existing.right, right);
+      existing.top = Math.min(existing.top, top);
+      existing.bottom = Math.max(existing.bottom, bottom);
+    } else {
+      byCol.set(colIndex, { colIndex, left, right, top, bottom });
+    }
+  }
+  return Array.from(byCol.values()).sort((a, b) => a.colIndex - b.colIndex || a.top - b.top);
+}
+
+function scrollTargetIntoView(target: HTMLElement, align: 'start' | 'center' = 'center'): void {
+  if (effectiveColumns > 1) {
+    const frags = getElementColumnFragments(target);
+    if (frags.length === 0) return;
+    const first = frags[0];
+    const last = frags[frags.length - 1];
+    const groupWidth = Math.max(0, last.right - first.left);
+    const viewWidth = scrollEl.clientWidth;
+    let targetLeft: number;
+    if (align === 'start') {
+      targetLeft = first.left - 18;
+    } else if (groupWidth <= viewWidth * 0.85) {
+      targetLeft = first.left - (viewWidth - groupWidth) / 2;
+    } else {
+      targetLeft = first.left - 24;
+    }
+    scrollEl.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: 'smooth',
+    });
+    return;
+  }
+  target.scrollIntoView({ behavior: 'smooth', block: align });
+}
+
 function scrollFocusedElementsIntoView(elements: HTMLElement[], primaryEl: HTMLElement | null): void {
   if (elements.length === 0) return;
+
+  if (effectiveColumns > 1) {
+    const allFrags = elements.flatMap((el) => getElementColumnFragments(el));
+    if (allFrags.length === 0) return;
+    const minLeft = Math.min(...allFrags.map((f) => f.left));
+    const maxRight = Math.max(...allFrags.map((f) => f.right));
+    const groupWidth = Math.max(0, maxRight - minLeft);
+    const viewWidth = scrollEl.clientWidth;
+
+    let targetLeft: number;
+    if (groupWidth <= viewWidth * 0.88) {
+      targetLeft = minLeft - (viewWidth - groupWidth) / 2;
+    } else {
+      const anchor = primaryEl ?? elements[0];
+      const anchorFrags = getElementColumnFragments(anchor);
+      const anchorFrag = anchorFrags[0] ?? allFrags[0];
+      const anchorW = Math.max(0, anchorFrag.right - anchorFrag.left);
+      targetLeft =
+        anchorW <= viewWidth * 0.7
+          ? anchorFrag.left - (viewWidth - anchorW) / 2
+          : anchorFrag.left - 24;
+    }
+    scrollEl.scrollTo({
+      left: Math.max(0, targetLeft),
+      behavior: 'smooth',
+    });
+    return;
+  }
+
   const scrollRect = scrollEl.getBoundingClientRect();
   const firstRect = elements[0].getBoundingClientRect();
   const lastRect = elements[elements.length - 1].getBoundingClientRect();
@@ -704,7 +995,7 @@ function renderToc(): void {
     btn.addEventListener('click', () => {
       const target = bodyEl.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
       if (!target) return;
-      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      scrollTargetIntoView(target, 'start');
       target.classList.remove('is-ref-animate');
       void target.offsetWidth;
       target.classList.add('is-ref-animate');
@@ -736,14 +1027,135 @@ function setTocOpen(open: boolean): void {
   });
 }
 
+function syncHorizontalFocusRulerViewport(): void {
+  if (!focusRulerViewportEl || effectiveColumns <= 1 || focusRulerEl.hidden) return;
+  const totalWidth = Math.max(1, scrollEl.scrollWidth);
+  const leftPct = Math.max(0, Math.min(100, (scrollEl.scrollLeft / totalWidth) * 100));
+  const widthPct = Math.max(2, Math.min(100 - leftPct, (scrollEl.clientWidth / totalWidth) * 100));
+  focusRulerViewportEl.style.left = `${leftPct.toFixed(2)}%`;
+  focusRulerViewportEl.style.width = `${widthPct.toFixed(2)}%`;
+}
+
 function renderFocusRuler(): void {
   focusRulerEl.innerHTML = '';
+  focusRulerViewportEl = null;
   const hasSearchMatches = !searchBarEl.hidden && searchMatchMarks.length > 0;
   const targets = hasSearchMatches ? searchMatchMarks : activeFocusElements;
   if (targets.length === 0) {
     focusRulerEl.hidden = true;
+    focusRulerEl.classList.remove('is-horizontal');
+    scrollEl.classList.remove('has-focus-ruler');
     return;
   }
+
+  if (effectiveColumns > 1) {
+    // 2D horizontal multi-column minimap ruler docked above the horizontal scrollbar.
+    focusRulerEl.classList.add('is-horizontal');
+    scrollEl.classList.add('has-focus-ruler');
+
+    const stageRect = canvasStageEl.getBoundingClientRect();
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const leftOffset = Math.max(10, scrollRect.left - stageRect.left + 12);
+    const rightOffset = Math.max(10, stageRect.right - scrollRect.right + 12);
+    const sbHeight = Math.max(0, scrollEl.offsetHeight - scrollEl.clientHeight);
+    focusRulerEl.style.left = `${leftOffset.toFixed(1)}px`;
+    focusRulerEl.style.right = `${rightOffset.toFixed(1)}px`;
+    focusRulerEl.style.bottom = `${sbHeight + 4}px`;
+
+    const totalWidth = Math.max(1, scrollEl.scrollWidth);
+    const colHeight = Math.max(1, scrollEl.clientHeight - 36);
+    const bodyRect = bodyEl.getBoundingClientRect();
+    const bodyOffsetLeft = bodyRect.left - scrollRect.left + scrollEl.scrollLeft;
+    const colStep = Math.max(120, computedColWidthPx) + COL_GAP_PX;
+    const totalCols = Math.max(
+      effectiveColumns,
+      Math.round((totalWidth - bodyOffsetLeft * 2 + COL_GAP_PX) / colStep),
+    );
+
+    const vpEl = document.createElement('div');
+    vpEl.className = 'focus-ruler-viewport';
+    focusRulerEl.appendChild(vpEl);
+    focusRulerViewportEl = vpEl;
+    syncHorizontalFocusRulerViewport();
+
+    for (let c = 1; c < totalCols; c += 1) {
+      const sepX = bodyOffsetLeft + c * computedColWidthPx + (c - 0.5) * COL_GAP_PX;
+      const sepPct = (sepX / totalWidth) * 100;
+      if (sepPct <= 1 || sepPct >= 99) continue;
+      const sep = document.createElement('div');
+      sep.className = 'focus-ruler-col-sep';
+      sep.style.left = `${sepPct.toFixed(2)}%`;
+      focusRulerEl.appendChild(sep);
+    }
+
+    targets.forEach((el, idx) => {
+      const frags = getElementColumnFragments(el);
+      const isPrimary = hasSearchMatches
+        ? idx === searchCurrentIndex
+        : el === activePrimaryFocusEl;
+      const nodeId =
+        el.getAttribute('data-node-id') ??
+        el.closest('[data-node-id]')?.getAttribute('data-node-id') ??
+        '';
+      const preview = (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+
+      for (const frag of frags) {
+        const leftPct = Math.max(0, Math.min(98.8, (frag.left / totalWidth) * 100));
+        const widthPct = Math.max(0.8, Math.min(100 - leftPct, ((frag.right - frag.left) / totalWidth) * 100));
+        const topPct = Math.max(4, Math.min(78, (frag.top / colHeight) * 100));
+        const heightPct = Math.max(18, Math.min(96 - topPct, ((frag.bottom - frag.top) / colHeight) * 100));
+
+        const tick = document.createElement('button');
+        tick.type = 'button';
+        tick.className = hasSearchMatches ? 'focus-ruler-tick is-search' : 'focus-ruler-tick';
+        if (isPrimary) {
+          tick.classList.add('is-primary');
+        }
+        tick.style.left = `${leftPct.toFixed(2)}%`;
+        tick.style.width = `${widthPct.toFixed(2)}%`;
+        tick.style.top = `${topPct.toFixed(2)}%`;
+        tick.style.height = `${heightPct.toFixed(2)}%`;
+
+        const colLabel = `Sp. ${frag.colIndex + 1}`;
+        tick.title = hasSearchMatches
+          ? `${colLabel} · Treffer ${idx + 1}/${targets.length}${nodeId ? ` (${nodeId})` : ''}: ${preview}`
+          : preview
+            ? `${colLabel} · ${nodeId}: ${preview}`
+            : `${colLabel} · ${nodeId}`;
+        tick.setAttribute(
+          'aria-label',
+          hasSearchMatches
+            ? `Springe zu Treffer ${idx + 1} in Spalte ${frag.colIndex + 1}`
+            : `Springe zu ${nodeId} in Spalte ${frag.colIndex + 1}`,
+        );
+
+        tick.addEventListener('click', (event) => {
+          event.stopPropagation();
+          if (hasSearchMatches) {
+            selectSearchMatch(idx, true);
+            return;
+          }
+          activeFocusCursor = idx;
+          scrollFocusedElementsIntoView([el], el);
+          el.classList.remove('is-ref-animate');
+          void el.offsetWidth;
+          el.classList.add('is-ref-animate');
+          window.setTimeout(() => el.classList.remove('is-ref-animate'), 1500);
+        });
+
+        focusRulerEl.appendChild(tick);
+      }
+    });
+
+    focusRulerEl.hidden = false;
+    return;
+  }
+
+  // Classic 1-column vertical focus ruler along the right scrollbar.
+  focusRulerEl.classList.remove('is-horizontal');
+  scrollEl.classList.remove('has-focus-ruler');
+  focusRulerEl.style.left = '';
+  focusRulerEl.style.bottom = '';
 
   const totalHeight = Math.max(1, scrollEl.scrollHeight);
   const scrollRect = scrollEl.getBoundingClientRect();
@@ -846,7 +1258,7 @@ function selectSearchMatch(index: number, shouldScroll: boolean): void {
   updateSearchControlsUi();
   renderFocusRuler();
   if (shouldScroll) {
-    searchMatchMarks[normalized].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    scrollTargetIntoView(searchMatchMarks[normalized], 'center');
   }
 }
 
@@ -1219,7 +1631,9 @@ function renderDiffOverlays(diff: TransitionDiff | null, shouldJump: boolean): b
         `[data-node-id="${CSS.escape(diff.focusNodeId)}"]`,
       );
     }
-    focusTarget?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (focusTarget) {
+      scrollTargetIntoView(focusTarget, 'center');
+    }
   }
   return hasActiveDiffOverlays();
 }
@@ -1323,7 +1737,7 @@ function applyDocumentPayload(
       window.setTimeout(() => el.classList.remove('just-patched'), 1600);
     }
     if (!diffRendered && firstTarget) {
-      firstTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrollTargetIntoView(firstTarget, 'center');
     }
   }
 
@@ -1493,18 +1907,22 @@ btnToggleDiff.addEventListener('click', () => {
 });
 
 btnFontDec.addEventListener('click', () => {
-  applyFontScale(fontScale - FONT_SCALE_STEP, true);
-  setToast(`Textgröße: ${Math.round(fontScale * 100)} %`);
+  applyFontScale(Math.round(effectiveFontScale * 10) / 10 - FONT_SCALE_STEP, true, 'manual');
+  setToast(`Textgröße: ${Math.round(effectiveFontScale * 100)} %`);
 });
 
 btnFontInc.addEventListener('click', () => {
-  applyFontScale(fontScale + FONT_SCALE_STEP, true);
-  setToast(`Textgröße: ${Math.round(fontScale * 100)} %`);
+  applyFontScale(Math.round(effectiveFontScale * 10) / 10 + FONT_SCALE_STEP, true, 'manual');
+  setToast(`Textgröße: ${Math.round(effectiveFontScale * 100)} %`);
 });
 
 btnFontReset.addEventListener('click', () => {
-  applyFontScale(1.0, true);
-  setToast('Textgröße: 100 %');
+  applyFontScale(1.0, true, 'auto');
+  setToast(
+    effectiveColumns > 1
+      ? `Textgröße: Auto (${Math.round(effectiveFontScale * 100)} %)`
+      : 'Textgröße: 100 %',
+  );
 });
 
 btnColDec.addEventListener('click', () => {
@@ -1556,7 +1974,7 @@ statFocus.addEventListener('click', () => {
   if (activeFocusElements.length === 0) return;
   activeFocusCursor = (activeFocusCursor + 1) % activeFocusElements.length;
   const target = activeFocusElements[activeFocusCursor];
-  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  scrollTargetIntoView(target, 'center');
   target.classList.remove('is-ref-animate');
   void target.offsetWidth;
   target.classList.add('is-ref-animate');
@@ -1564,30 +1982,45 @@ statFocus.addEventListener('click', () => {
 });
 
 async function loadHtmlContentFromDisk(
-  rawHtml: string,
+  rawContent: string,
   fileName: string,
   handle: LocalFileHandle | null,
+  mimeType?: string,
 ): Promise<void> {
-  const titleFromName = fileName.replace(/\.(html?|xhtml)$/i, '').trim() || fileName;
+  const isMarkdown = isMarkdownFileName(fileName, mimeType);
+  let htmlToLoad = rawContent;
+  let titleToLoad = fileName.replace(/\.(html?|xhtml)$/i, '').trim() || fileName;
+
+  if (isMarkdown) {
+    try {
+      const converted = markdownToHtml(rawContent, fileName);
+      htmlToLoad = converted.html;
+      titleToLoad = converted.title;
+    } catch (err) {
+      setToast(err instanceof Error ? err.message : 'Markdown-Datei konnte nicht konvertiert werden.');
+      return;
+    }
+  }
+
   const result = await app.callServerTool({
     name: 'app_ui_command',
     arguments: {
       command: 'load_html',
-      html: rawHtml,
-      title: titleFromName,
+      html: htmlToLoad,
+      title: titleToLoad,
     },
   });
   if (result.isError) {
-    setToast('HTML-Datei konnte nicht geladen werden.');
+    setToast(isMarkdown ? 'Markdown-Datei konnte nicht geladen werden.' : 'HTML-Datei konnte nicht geladen werden.');
     return;
   }
-  localFileHandle = handle;
-  localFileShellHtml = rawHtml;
+  localFileHandle = isMarkdown ? null : handle;
+  localFileShellHtml = isMarkdown ? null : rawContent;
   const payload = result.structuredContent as CanvasDocumentPayload | undefined;
   if (payload) {
     playCue('done');
     applyDocumentPayload(payload);
-    setToast(`Geladen: ${fileName}`);
+    setToast(isMarkdown ? `Markdown importiert: ${fileName}` : `Geladen: ${fileName}`);
   }
 }
 
@@ -1654,8 +2087,11 @@ async function handleLoadFileClick(): Promise<void> {
         multiple: false,
         types: [
           {
-            description: 'HTML-Dateien',
-            accept: { 'text/html': ['.html', '.htm'] },
+            description: 'HTML- & Markdown-Dateien',
+            accept: {
+              'text/html': ['.html', '.htm'],
+              'text/markdown': ['.md', '.markdown'],
+            },
           },
         ],
       });
@@ -1663,7 +2099,7 @@ async function handleLoadFileClick(): Promise<void> {
       if (!handle) return;
       const file = await handle.getFile();
       const text = await file.text();
-      await loadHtmlContentFromDisk(text, file.name, handle);
+      await loadHtmlContentFromDisk(text, file.name, handle, file.type);
       return;
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -2000,7 +2436,7 @@ fileInputHtml.addEventListener('change', () => {
   if (!file) return;
   void file
     .text()
-    .then((text) => loadHtmlContentFromDisk(text, file.name, null))
+    .then((text) => loadHtmlContentFromDisk(text, file.name, null, file.type))
     .catch(() => setToast('Datei konnte nicht gelesen werden.'));
 });
 
@@ -2038,13 +2474,15 @@ scrollEl.addEventListener('drop', (event) => {
   dropOverlay.hidden = true;
   const file = event.dataTransfer?.files?.[0];
   if (!file) return;
-  if (!/\.(html?|xhtml)$/i.test(file.name) && file.type !== 'text/html') {
-    setToast('Bitte eine .html- oder .htm-Datei ablegen.');
+  const isHtml = /\.(html?|xhtml)$/i.test(file.name) || file.type === 'text/html';
+  const isMd = isMarkdownFileName(file.name, file.type);
+  if (!isHtml && !isMd) {
+    setToast('Bitte eine .html-, .htm-, .md- oder .markdown-Datei ablegen.');
     return;
   }
   void file
     .text()
-    .then((text) => loadHtmlContentFromDisk(text, file.name, null))
+    .then((text) => loadHtmlContentFromDisk(text, file.name, null, file.type))
     .catch(() => setToast('Datei konnte nicht gelesen werden.'));
 });
 
@@ -2111,6 +2549,33 @@ btnShareChat.addEventListener('click', async () => {
   });
 });
 
+// Smooth mouse-wheel horizontal scrolling across viewport-height columns in multi-column mode.
+scrollEl.addEventListener(
+  'wheel',
+  (event) => {
+    if (effectiveColumns <= 1 || event.ctrlKey || event.metaKey) return;
+    if (scrollEl.scrollWidth <= scrollEl.clientWidth + 1) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX) && event.deltaY !== 0) {
+      event.preventDefault();
+      scrollEl.scrollLeft += event.deltaY;
+    }
+  },
+  { passive: false },
+);
+
+scrollEl.addEventListener(
+  'scroll',
+  () => {
+    if (effectiveColumns <= 1 || focusRulerEl.hidden || rulerScrollRafPending) return;
+    rulerScrollRafPending = true;
+    window.requestAnimationFrame(() => {
+      rulerScrollRafPending = false;
+      syncHorizontalFocusRulerViewport();
+    });
+  },
+  { passive: true },
+);
+
 window.addEventListener('resize', () => {
   applyColumnLayout({ save: false });
   if (activeFocusElements.length > 0 || (!searchBarEl.hidden && searchMatchMarks.length > 0)) {
@@ -2120,10 +2585,13 @@ window.addEventListener('resize', () => {
 
 if (typeof ResizeObserver !== 'undefined') {
   const rulerObserver = new ResizeObserver(() => {
+    if (isFittingFontScale) return;
     const nextScrollW = scrollEl.clientWidth;
+    const nextScrollH = scrollEl.clientHeight;
     const nextBodyH = bodyEl.offsetHeight;
-    if (Math.abs(nextScrollW - lastObservedScrollWidth) > 2) {
+    if (Math.abs(nextScrollW - lastObservedScrollWidth) > 2 || Math.abs(nextScrollH - lastObservedScrollHeight) > 4) {
       lastObservedScrollWidth = nextScrollW;
+      lastObservedScrollHeight = nextScrollH;
       lastObservedBodyHeight = nextBodyH;
       applyColumnLayout({ save: false });
     } else if (Math.abs(nextBodyH - lastObservedBodyHeight) > 4) {
@@ -2187,20 +2655,24 @@ window.addEventListener('keydown', (event) => {
     }
     if (event.key === '+' || event.key === '=') {
       event.preventDefault();
-      applyFontScale(fontScale + FONT_SCALE_STEP, true);
-      setToast(`Textgröße: ${Math.round(fontScale * 100)} %`);
+      applyFontScale(Math.round(effectiveFontScale * 10) / 10 + FONT_SCALE_STEP, true, 'manual');
+      setToast(`Textgröße: ${Math.round(effectiveFontScale * 100)} %`);
       return;
     }
     if (event.key === '-') {
       event.preventDefault();
-      applyFontScale(fontScale - FONT_SCALE_STEP, true);
-      setToast(`Textgröße: ${Math.round(fontScale * 100)} %`);
+      applyFontScale(Math.round(effectiveFontScale * 10) / 10 - FONT_SCALE_STEP, true, 'manual');
+      setToast(`Textgröße: ${Math.round(effectiveFontScale * 100)} %`);
       return;
     }
     if (event.key === '0') {
       event.preventDefault();
-      applyFontScale(1.0, true);
-      setToast('Textgröße: 100 %');
+      applyFontScale(1.0, true, 'auto');
+      setToast(
+        effectiveColumns > 1
+          ? `Textgröße: Auto (${Math.round(effectiveFontScale * 100)} %)`
+          : 'Textgröße: 100 %',
+      );
       return;
     }
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !btnUndo.disabled) {
@@ -2277,7 +2749,7 @@ async function bootstrap(): Promise<void> {
 }
 
 loadViewPrefs();
-applyFontScale(fontScale, false);
+applyFontScale(fontScale, false, fontFitMode);
 applyColumnLayout({ save: false });
 updateDiffToggleButton();
 syncClearDiffButton();

@@ -8,6 +8,7 @@ import {
   serializeOuter,
   type DefaultTreeAdapterTypes,
 } from 'parse5';
+import { isMarkdownFileName, markdownToHtml } from '../../shared/markdown.js';
 
 type Document = DefaultTreeAdapterTypes.Document;
 type DocumentFragment = DefaultTreeAdapterTypes.DocumentFragment;
@@ -879,6 +880,11 @@ export class DomStore {
       throw new Error(`Datei nicht gefunden: ${resolved}`);
     }
     const raw = fs.readFileSync(resolved, 'utf8');
+    if (isMarkdownFileName(resolved)) {
+      const { html, title } = markdownToHtml(raw, resolved);
+      // Leave sourceFile unset so subsequent HTML saves do not overwrite the source .md file.
+      return this.loadHtml(html, title, null);
+    }
     return this.loadHtml(raw, undefined, resolved);
   }
 

@@ -40,11 +40,11 @@
           <button id="btn-share-chat" type="button" class="btn btn-accent" hidden title="Markierten Fokus direkt als Nachricht an die Konversation senden">In Chat teilen</button>
           <button id="btn-toc-toggle" type="button" class="btn" title="Inhaltsverzeichnis links ein-/ausblenden">Inhalt</button>
           <button id="btn-search-toggle" type="button" class="btn" title="Stichwortsuche & Ersetzen öffnen (Strg+F / Strg+H)">Suchen</button>
-          <button id="btn-load-file" type="button" class="btn" title="Lokale HTML-Datei im Explorer auswählen und laden (oder per Drag & Drop ins Fenster ziehen)">Laden</button>
+          <button id="btn-load-file" type="button" class="btn" title="Lokale HTML- oder Markdown-Datei im Explorer auswählen und laden (oder per Drag & Drop ins Fenster ziehen)">Laden</button>
           <button id="btn-save-file" type="button" class="btn" title="Aktuelles HTML speichern (Strg+S; öffnet Explorer, wenn noch kein Pfad verknüpft ist)">Speichern</button>
           <button id="btn-save-as" type="button" class="btn" title="Speicherpfad im Windows-Explorer wählen (Strg+Shift+S)">Speichern unter</button>
           <button id="btn-drive-toggle" type="button" class="btn" title="HTML aus Google Drive laden oder auf Google Drive speichern">Drive</button>
-          <input id="file-input-html" type="file" accept=".html,.htm,text/html" hidden />
+          <input id="file-input-html" type="file" accept=".html,.htm,.md,.markdown,text/html,text/markdown" hidden />
           <button id="btn-reset-demo" type="button" class="btn btn-subtle" title="Demo-Dokument wiederherstellen">Demo</button>
           <button id="btn-help-toggle" type="button" class="btn" title="Hilfe & Tastenkürzel anzeigen (F1)">? Hilfe</button>
         </div>
@@ -102,7 +102,8 @@
       </nav>
       <div id="toc-resizer" class="toc-resizer" hidden role="separator" aria-orientation="vertical" aria-label="Breite des Inhaltsverzeichnisses anpassen" title="Ziehen zum Anpassen der Breite (Doppelklick: 20 %)"></div>
       <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
-        <div id="drop-overlay" class="drop-overlay" hidden>HTML-Datei hier ablegen zum Laden</div>
+        <div id="drop-overlay" class="drop-overlay" hidden>HTML- oder Markdown-Datei hier ablegen zum Laden</div>
+        <div id="column-backdrop" class="column-backdrop" aria-hidden="true" hidden></div>
         <article id="canvas-body" class="canvas-body"></article>
         <div id="column-handles" class="column-handles" aria-hidden="true"></div>
       </main>
@@ -147,7 +148,7 @@
           <section class="help-section">
             <h3>4. Laden, Speichern &amp; Google Drive</h3>
             <ul>
-              <li><strong>Laden:</strong> Öffnet den Windows-Explorer-Dialog für lokale <code>.html</code>-Dateien — oder ziehe eine Datei einfach per <strong>Drag &amp; Drop</strong> ins Fenster.</li>
+              <li><strong>Laden:</strong> Öffnet den Windows-Explorer-Dialog für lokale <code>.html</code>- und <code>.md</code>-Dateien — oder ziehe eine Datei einfach per <strong>Drag &amp; Drop</strong> ins Fenster.</li>
               <li><strong>Speichern / Speichern unter:</strong> Speichert sauberes HTML (ohne interne IDs) direkt auf Festplatte bzw. mit freier Pfadwahl im Explorer.</li>
               <li><strong>Drive:</strong> Lädt <code>.html</code>-Dateien oder Google Docs aus Google Drive und speichert bzw. aktualisiert sie direkt zurück in Drive.</li>
             </ul>
