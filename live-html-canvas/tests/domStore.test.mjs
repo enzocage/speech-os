@@ -167,3 +167,54 @@ test('DomStore supports 100-step undo/redo timeline and accurate word/structural
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('DomStore restoreCurrentVersion promotes old state as new head while preserving previous version in history', () => {
+  const dir = makeTempDir('lhc-restore-');
+  try {
+    const store = new DomStore(dir);
+    store.loadHtml('<h1>Titel</h1><p>Version 0</p>', 'Restore Test');
+    store.replaceNode('p-1', '<p>Version 1</p>');
+    store.replaceNode('p-1', '<p>Version 2</p>');
+    store.replaceNode('p-1', '<p>Version 3</p>');
+
+    // No-op when already on latest version
+    const noop = store.restoreCurrentVersion();
+    assert.equal(noop.diff, null);
+    assert.equal(noop.state.nodesById['p-1'].text, 'Version 3');
+    assert.equal(noop.state.canRedo, false);
+
+    // Step back twice: V3 -> V2 -> V1
+    store.undo();
+    const atV1 = store.undo();
+    assert.equal(atV1.state.nodesById['p-1'].text, 'Version 1');
+    assert.equal(atV1.state.canRedo, true);
+    const totalBefore = atV1.state.historyTotal;
+
+    // Restore V1 as new head version at the end of the queue with no leftover diff/highlights
+    const restored = store.restoreCurrentVersion();
+    assert.equal(restored.state.nodesById['p-1'].text, 'Version 1');
+    assert.equal(restored.state.canRedo, false);
+    assert.equal(restored.state.canUndo, true);
+    assert.equal(restored.state.historyIndex, totalBefore + 1);
+    assert.equal(restored.state.historyTotal, totalBefore + 1);
+    assert.equal(restored.diff, null);
+    assert.deepEqual(restored.affectedIds, []);
+
+    // Immediately stepping back returns to the previous latest version (V3), then V2, V1, V0
+    const backToV3 = store.undo();
+    assert.equal(backToV3.state.nodesById['p-1'].text, 'Version 3');
+    const backToV2 = store.undo();
+    assert.equal(backToV2.state.nodesById['p-1'].text, 'Version 2');
+    const backToV1 = store.undo();
+    assert.equal(backToV1.state.nodesById['p-1'].text, 'Version 1');
+    const backToV0 = store.undo();
+    assert.equal(backToV0.state.nodesById['p-1'].text, 'Version 0');
+
+    // Disk reload preserves the restored head and full undo stack
+    const reloaded = new DomStore(dir);
+    assert.equal(reloaded.getState().nodesById['p-1'].text, 'Version 0');
+    assert.equal(reloaded.getState().canRedo, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

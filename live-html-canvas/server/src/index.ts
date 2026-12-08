@@ -1,4 +1,6 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -57,6 +59,106 @@ function writeReferenceFocus(dataDir: string, next: ReferenceFocusState): Refere
   return next;
 }
 
+function resolveDefaultSaveDir(sourceFile?: string | null): string {
+  if (sourceFile) {
+    const dir = path.dirname(sourceFile);
+    if (fs.existsSync(dir)) return dir;
+  }
+  const desktop = path.join(os.homedir(), 'Desktop');
+  if (fs.existsSync(desktop)) return desktop;
+  return os.homedir();
+}
+
+function escapePsSingleQuoted(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function openNativeFileDialog(
+  kind: 'open' | 'save',
+  options: { initialDir: string; suggestedFileName?: string },
+): Promise<{ status: 'selected'; filePath: string } | { status: 'cancelled' } | { status: 'unavailable'; error: string }> {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({
+      status: 'unavailable',
+      error: `Nativer Dialog auf Plattform ${process.platform} nicht konfiguriert.`,
+    });
+  }
+
+  const initDir = escapePsSingleQuoted(options.initialDir);
+  const fileName = escapePsSingleQuoted(options.suggestedFileName || 'document.html');
+  const script =
+    kind === 'save'
+      ? [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '[System.Windows.Forms.Application]::EnableVisualStyles()',
+          '$owner = New-Object System.Windows.Forms.Form',
+          '$owner.TopMost = $true',
+          '$owner.Opacity = 0',
+          '$owner.ShowInTaskbar = $false',
+          '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+          '$owner.Show()',
+          '$owner.Activate()',
+          '$dlg = New-Object System.Windows.Forms.SaveFileDialog',
+          '$dlg.AutoUpgradeEnabled = $true',
+          "$dlg.Title = 'HTML-Dokument im Explorer speichern'",
+          "$dlg.Filter = 'HTML-Dateien (*.html;*.htm)|*.html;*.htm|Alle Dateien (*.*)|*.*'",
+          "$dlg.DefaultExt = 'html'",
+          '$dlg.AddExtension = $true',
+          '$dlg.OverwritePrompt = $true',
+          `$dlg.InitialDirectory = '${initDir}'`,
+          `$dlg.FileName = '${fileName}'`,
+          '$res = $dlg.ShowDialog($owner)',
+          '$owner.Close()',
+          '$owner.Dispose()',
+          'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }',
+        ].join('\n')
+      : [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '[System.Windows.Forms.Application]::EnableVisualStyles()',
+          '$owner = New-Object System.Windows.Forms.Form',
+          '$owner.TopMost = $true',
+          '$owner.Opacity = 0',
+          '$owner.ShowInTaskbar = $false',
+          '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+          '$owner.Show()',
+          '$owner.Activate()',
+          '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+          '$dlg.AutoUpgradeEnabled = $true',
+          "$dlg.Title = 'HTML-Dokument im Explorer öffnen'",
+          "$dlg.Filter = 'HTML-Dateien (*.html;*.htm)|*.html;*.htm|Alle Dateien (*.*)|*.*'",
+          '$dlg.CheckFileExists = $true',
+          `$dlg.InitialDirectory = '${initDir}'`,
+          '$res = $dlg.ShowDialog($owner)',
+          '$owner.Close()',
+          '$owner.Dispose()',
+          'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dlg.FileName }',
+        ].join('\n');
+
+  const encodedCommand = Buffer.from(script, 'utf16le').toString('base64');
+
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-STA', '-NonInteractive', '-EncodedCommand', encodedCommand],
+      { encoding: 'utf8', windowsHide: true, timeout: 180_000 },
+      (err, stdout) => {
+        if (err) {
+          resolve({ status: 'unavailable', error: err.message });
+          return;
+        }
+        const picked = (stdout ?? '').trim().split(/\r?\n/).pop()?.trim() ?? '';
+        if (!picked) {
+          resolve({ status: 'cancelled' });
+          return;
+        }
+        resolve({ status: 'selected', filePath: picked });
+      },
+    );
+  });
+}
+
 function resolveDataDir(argv: string[]): string {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -111,6 +213,8 @@ function buildCanvasPayload(
       docVersion: state.docVersion,
       title: state.title,
       sourceFile: state.sourceFile,
+      driveFileId: state.driveFileId ?? null,
+      driveFileName: state.driveFileName ?? null,
       bodyHtml: isLarge ? undefined : state.bodyHtml,
       largeDocument: isLarge,
       blockCount: state.outline.length,
@@ -208,7 +312,7 @@ export function createCanvasServer(dataDir: string): {
     {
       title: 'Live HTML Canvas',
       description:
-        'Öffnet, lädt, fokussiert oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, load_html, load_file, save_file, replace_node, batch_replace, insert_after, insert_before, delete_node, undo, redo, reset_demo).',
+        'Öffnet, lädt, fokussiert oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, load_html, load_file, save_file, set_drive_meta, replace_node, batch_replace, replace_text, insert_after, insert_before, delete_node, undo, redo, restore_version, reset_demo).',
       inputSchema: {
         action: z
           .enum([
@@ -218,13 +322,16 @@ export function createCanvasServer(dataDir: string): {
             'load_html',
             'load_file',
             'save_file',
+            'set_drive_meta',
             'replace_node',
             'batch_replace',
+            'replace_text',
             'insert_after',
             'insert_before',
             'delete_node',
             'undo',
             'redo',
+            'restore_version',
             'reset_demo',
           ])
           .optional()
@@ -258,6 +365,16 @@ export function createCanvasServer(dataDir: string): {
           .string()
           .optional()
           .describe('Lokaler Dateipfad für load_file oder save_file.'),
+        driveFileId: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Optionale Google-Drive-File-ID zur Verknüpfung des aktuellen Dokuments (für load_file, load_html, set_drive_meta).'),
+        driveFileName: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Optionaler Dateiname in Google Drive (für load_file, load_html, set_drive_meta).'),
         title: z
           .string()
           .optional()
@@ -266,6 +383,26 @@ export function createCanvasServer(dataDir: string): {
           .string()
           .optional()
           .describe('Kurze Begründung/Beschreibung der Änderung.'),
+        query: z
+          .string()
+          .optional()
+          .describe('Suchbegriff für replace_text.'),
+        replacement: z
+          .string()
+          .optional()
+          .describe('Ersetzungstext für replace_text (darf leer sein).'),
+        matchCase: z
+          .boolean()
+          .optional()
+          .describe('Groß-/Kleinschreibung beachten bei replace_text (Standard: false).'),
+        wholeWord: z
+          .boolean()
+          .optional()
+          .describe('Nur ganze Wörter ersetzen bei replace_text (Standard: false).'),
+        replaceAll: z
+          .boolean()
+          .optional()
+          .describe('Alle Vorkommen ersetzen bei replace_text (Standard: true).'),
       },
       _meta: {
         ui: {
@@ -375,10 +512,25 @@ export function createCanvasServer(dataDir: string): {
           case 'load_html':
             if (!args.html) return errorResult('Parameter "html" fehlt für load_html.');
             mutation = domStore.loadHtml(args.html, args.title);
+            if (args.driveFileId !== undefined) {
+              mutation = {
+                ...mutation,
+                state: domStore.setDriveMeta(args.driveFileId, args.driveFileName).state,
+              };
+            }
             break;
           case 'load_file':
             if (!args.filePath) return errorResult('Parameter "filePath" fehlt für load_file.');
             mutation = domStore.loadFile(args.filePath);
+            if (args.driveFileId !== undefined) {
+              mutation = {
+                ...mutation,
+                state: domStore.setDriveMeta(args.driveFileId, args.driveFileName).state,
+              };
+            }
+            break;
+          case 'set_drive_meta':
+            mutation = domStore.setDriveMeta(args.driveFileId ?? null, args.driveFileName ?? null);
             break;
           case 'save_file': {
             const saved = domStore.saveFile(args.filePath);
@@ -401,6 +553,19 @@ export function createCanvasServer(dataDir: string): {
               return errorResult('Für batch_replace ist "patches" erforderlich.');
             }
             mutation = domStore.batchReplace(args.patches, args.reason);
+            break;
+          case 'replace_text':
+            if (!args.query) {
+              return errorResult('Für replace_text ist "query" erforderlich.');
+            }
+            mutation = domStore.replaceText({
+              query: args.query,
+              replacement: args.replacement ?? '',
+              matchCase: args.matchCase,
+              wholeWord: args.wholeWord,
+              replaceAll: args.replaceAll ?? true,
+              reason: args.reason,
+            }).mutation;
             break;
           case 'insert_after':
             if (!args.nodeId || !args.html) {
@@ -431,6 +596,9 @@ export function createCanvasServer(dataDir: string): {
             break;
           case 'redo':
             mutation = domStore.redo();
+            break;
+          case 'restore_version':
+            mutation = domStore.restoreCurrentVersion();
             break;
           case 'reset_demo':
             mutation = domStore.resetDemo();
@@ -584,6 +752,8 @@ export function createCanvasServer(dataDir: string): {
           docVersion: state.docVersion,
           title: state.title,
           sourceFile: state.sourceFile,
+          driveFileId: state.driveFileId ?? null,
+          driveFileName: state.driveFileName ?? null,
           bodyHtml: state.bodyHtml,
           blockCount: state.outline.length,
           canUndo: state.canUndo,
@@ -634,17 +804,22 @@ export function createCanvasServer(dataDir: string): {
     'app_ui_command',
     {
       title: 'Canvas UI Command',
-      description: 'App-only endpoint for toolbar actions (undo, redo, set_mode, load_html, load_file, reload_file, save_file, export_html, reset_demo, clear_focus).',
+      description: 'App-only endpoint for toolbar actions (undo, redo, restore_version, set_mode, load_html, load_file, load_file_dialog, reload_file, save_file, save_file_dialog, export_html, stage_drive_export, replace_text, reset_demo, clear_focus).',
       inputSchema: {
         command: z.enum([
           'undo',
           'redo',
+          'restore_version',
           'set_mode',
           'load_html',
           'load_file',
+          'load_file_dialog',
           'reload_file',
           'save_file',
+          'save_file_dialog',
           'export_html',
+          'stage_drive_export',
+          'replace_text',
           'reset_demo',
           'clear_focus',
         ]),
@@ -652,7 +827,14 @@ export function createCanvasServer(dataDir: string): {
         html: z.string().optional(),
         title: z.string().optional(),
         filePath: z.string().optional(),
+        fileName: z.string().optional(),
         shellHtml: z.string().optional(),
+        query: z.string().optional(),
+        replacement: z.string().optional(),
+        matchCase: z.boolean().optional(),
+        wholeWord: z.boolean().optional(),
+        replaceAll: z.boolean().optional(),
+        occurrenceIndex: z.number().int().min(0).optional(),
       },
       _meta: {
         ui: {
@@ -672,6 +854,9 @@ export function createCanvasServer(dataDir: string): {
           case 'redo':
             mutation = domStore.redo();
             break;
+          case 'restore_version':
+            mutation = domStore.restoreCurrentVersion();
+            break;
           case 'set_mode':
             if (args.mode) {
               mode = attentionStore.setMode(args.mode).mode;
@@ -687,6 +872,36 @@ export function createCanvasServer(dataDir: string): {
             mutation = domStore.loadFile(args.filePath);
             break;
           }
+          case 'load_file_dialog': {
+            const state = domStore.getState();
+            const picked = await openNativeFileDialog('open', {
+              initialDir: resolveDefaultSaveDir(state.sourceFile),
+            });
+            if (picked.status === 'cancelled') {
+              return {
+                content: [{ type: 'text' as const, text: 'Öffnen abgebrochen.' }],
+                structuredContent: {
+                  dialogCancelled: true,
+                  docVersion: state.docVersion,
+                },
+              };
+            }
+            if (picked.status === 'unavailable') {
+              return {
+                content: [{ type: 'text' as const, text: picked.error }],
+                structuredContent: {
+                  dialogUnavailable: true,
+                  defaultSavePath: path.join(
+                    resolveDefaultSaveDir(state.sourceFile),
+                    domStore.exportHtml().suggestedFileName,
+                  ),
+                  docVersion: state.docVersion,
+                },
+              };
+            }
+            mutation = domStore.loadFile(picked.filePath);
+            break;
+          }
           case 'reload_file': {
             const sourceFile = domStore.getState().sourceFile;
             if (!sourceFile) return errorResult('Keine geladene Datei zum Neuladen vorhanden.');
@@ -699,7 +914,43 @@ export function createCanvasServer(dataDir: string): {
               state: domStore.getState(),
               affectedIds: [],
               diff: null,
-              summary: `Gespeichert: ${path.basename(saved.filePath)} (${saved.bytesWritten} Bytes).`,
+              summary: `Gespeichert: ${saved.filePath} (${saved.bytesWritten} Bytes).`,
+            };
+            break;
+          }
+          case 'save_file_dialog': {
+            const state = domStore.getState();
+            const suggested = domStore.exportHtml().suggestedFileName;
+            const initialDir = resolveDefaultSaveDir(state.sourceFile);
+            const picked = await openNativeFileDialog('save', {
+              initialDir,
+              suggestedFileName: suggested,
+            });
+            if (picked.status === 'cancelled') {
+              return {
+                content: [{ type: 'text' as const, text: 'Speichern abgebrochen.' }],
+                structuredContent: {
+                  dialogCancelled: true,
+                  docVersion: state.docVersion,
+                },
+              };
+            }
+            if (picked.status === 'unavailable') {
+              return {
+                content: [{ type: 'text' as const, text: picked.error }],
+                structuredContent: {
+                  dialogUnavailable: true,
+                  defaultSavePath: path.join(initialDir, suggested),
+                  docVersion: state.docVersion,
+                },
+              };
+            }
+            const saved = domStore.saveFile(picked.filePath);
+            mutation = {
+              state: domStore.getState(),
+              affectedIds: [],
+              diff: null,
+              summary: `Gespeichert: ${saved.filePath} (${saved.bytesWritten} Bytes).`,
             };
             break;
           }
@@ -713,6 +964,26 @@ export function createCanvasServer(dataDir: string): {
                 docVersion: exported.docVersion,
               },
             };
+          }
+          case 'stage_drive_export': {
+            const staged = domStore.stageDriveExport(args.fileName);
+            return {
+              content: [{ type: 'text' as const, text: `Drive-Export vorbereitet: ${staged.stagedPath}` }],
+              structuredContent: staged,
+            };
+          }
+          case 'replace_text': {
+            if (!args.query) return errorResult('Parameter "query" fehlt für replace_text.');
+            const res = domStore.replaceText({
+              query: args.query,
+              replacement: args.replacement ?? '',
+              matchCase: args.matchCase,
+              wholeWord: args.wholeWord,
+              replaceAll: args.replaceAll ?? true,
+              occurrenceIndex: args.occurrenceIndex,
+            });
+            mutation = res.mutation;
+            break;
           }
           case 'reset_demo':
             mutation = domStore.resetDemo();
@@ -747,7 +1018,14 @@ export function createCanvasServer(dataDir: string): {
         }
 
         const att = attentionStore.syncDocVersion(mutation.state.docVersion);
-        const referenceFocus = readReferenceFocus(dataDir);
+        let referenceFocus = readReferenceFocus(dataDir);
+        if (args.command === 'restore_version' && referenceFocus.nodeIds.length > 0) {
+          referenceFocus = writeReferenceFocus(dataDir, {
+            seq: referenceFocus.seq + 1,
+            nodeIds: [],
+            updatedAt: Date.now(),
+          });
+        }
         return buildCanvasPayload(mutation, mode || att.mode, referenceFocus);
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));

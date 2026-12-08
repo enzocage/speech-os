@@ -67,6 +67,8 @@ export interface PersistedDocState {
   docVersion: number;
   title: string;
   sourceFile: string | null;
+  driveFileId?: string | null;
+  driveFileName?: string | null;
   updatedAt: number;
   bodyHtml: string;
   outline: OutlineItem[];
@@ -919,6 +921,51 @@ export class DomStore {
     };
   }
 
+  setDriveMeta(driveFileId: string | null, driveFileName?: string | null): MutationResult {
+    this.syncFromDiskIfChanged();
+    this.state = {
+      ...this.state,
+      driveFileId: driveFileId ? driveFileId.trim() : null,
+      driveFileName: driveFileName ? driveFileName.trim() : driveFileId ? this.state.driveFileName ?? null : null,
+      updatedAt: Date.now(),
+    };
+    this.persist();
+    const summary = this.state.driveFileId
+      ? `Mit Google Drive verknüpft: ${this.state.driveFileName || this.state.driveFileId} (${this.state.driveFileId}).`
+      : 'Google-Drive-Verknüpfung entfernt.';
+    return {
+      state: this.state,
+      affectedIds: [],
+      diff: null,
+      summary,
+    };
+  }
+
+  stageDriveExport(customFileName?: string): {
+    stagedPath: string;
+    suggestedFileName: string;
+    bytesWritten: number;
+    docVersion: number;
+    driveFileId: string | null;
+    driveFileName: string | null;
+  } {
+    const exported = this.exportHtml();
+    const rawName = (customFileName?.trim() || this.state.driveFileName || exported.suggestedFileName).replace(/[\\/:*?"<>|]+/g, '-');
+    const finalName = rawName.endsWith('.html') || rawName.endsWith('.htm') ? rawName : `${rawName}.html`;
+    const stagingDir = path.join(this.dataDir, 'drive_export');
+    fs.mkdirSync(stagingDir, { recursive: true });
+    const stagedPath = path.join(stagingDir, finalName);
+    fs.writeFileSync(stagedPath, exported.html, 'utf8');
+    return {
+      stagedPath,
+      suggestedFileName: finalName,
+      bytesWritten: Buffer.byteLength(exported.html, 'utf8'),
+      docVersion: exported.docVersion,
+      driveFileId: this.state.driveFileId ?? null,
+      driveFileName: this.state.driveFileName ?? null,
+    };
+  }
+
   saveFile(targetPath?: string): { filePath: string; bytesWritten: number; docVersion: number } {
     const destination = targetPath ? path.resolve(targetPath) : this.state.sourceFile;
     if (!destination) {
@@ -940,6 +987,126 @@ export class DomStore {
       filePath: destination,
       bytesWritten: Buffer.byteLength(outputHtml, 'utf8'),
       docVersion: this.state.docVersion,
+    };
+  }
+
+  replaceText(options: {
+    query: string;
+    replacement: string;
+    matchCase?: boolean;
+    wholeWord?: boolean;
+    replaceAll?: boolean;
+    occurrenceIndex?: number;
+    reason?: string;
+  }): { mutation: MutationResult; replacedCount: number } {
+    this.syncFromDiskIfChanged();
+    const query = options.query;
+    if (!query) {
+      throw new Error('Suchbegriff darf nicht leer sein.');
+    }
+
+    const matchCase = options.matchCase ?? false;
+    const wholeWord = options.wholeWord ?? false;
+    const replaceAll = options.replaceAll ?? true;
+    const targetOccurrence = Math.max(0, options.occurrenceIndex ?? 0);
+    const replacement = options.replacement ?? '';
+
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(escaped, matchCase ? 'gu' : 'giu');
+    const isWordChar = (ch: string | undefined): boolean => Boolean(ch && /[\p{L}\p{N}_]/u.test(ch));
+
+    const fragment = parseFragment(this.state.bodyHtml);
+    let globalMatchIdx = 0;
+    let replacedCount = 0;
+    const affectedIds: string[] = [];
+    const affectedSet = new Set<string>();
+
+    const walk = (node: ParentNode, currentBlockId: string | null): void => {
+      for (const child of node.childNodes) {
+        if (isTextNode(child)) {
+          const text = child.value;
+          if (!text) continue;
+          regex.lastIndex = 0;
+          let out = '';
+          let lastPos = 0;
+          let nodeChanged = false;
+          let m: RegExpExecArray | null;
+
+          while ((m = regex.exec(text)) !== null) {
+            const start = m.index;
+            const end = start + m[0].length;
+            if (wholeWord) {
+              const prevChar = start > 0 ? text[start - 1] : undefined;
+              const nextChar = end < text.length ? text[end] : undefined;
+              if (isWordChar(prevChar) || isWordChar(nextChar)) {
+                continue;
+              }
+            }
+
+            const shouldReplace = replaceAll || globalMatchIdx === targetOccurrence;
+            globalMatchIdx += 1;
+
+            if (shouldReplace) {
+              out += text.slice(lastPos, start) + replacement;
+              lastPos = end;
+              replacedCount += 1;
+              nodeChanged = true;
+            }
+          }
+
+          if (nodeChanged) {
+            out += text.slice(lastPos);
+            child.value = out;
+            if (currentBlockId && !affectedSet.has(currentBlockId)) {
+              affectedSet.add(currentBlockId);
+              affectedIds.push(currentBlockId);
+            }
+          }
+        } else if (isElement(child)) {
+          const nodeId = getAttr(child, 'data-node-id') || currentBlockId;
+          walk(child, nodeId);
+        }
+      }
+    };
+
+    walk(fragment, null);
+
+    if (replacedCount === 0) {
+      return {
+        mutation: {
+          state: this.state,
+          affectedIds: [],
+          diff: null,
+          summary: `Kein Treffer für „${query}“ gefunden.`,
+        },
+        replacedCount: 0,
+      };
+    }
+
+    const prevState = this.state;
+    this.pushUndoSnapshot();
+    const serializedBody = serialize(fragment);
+    this.state = this.buildNormalizedState(
+      serializedBody,
+      this.state.title,
+      this.state.sourceFile,
+      this.state.docVersion + 1,
+    );
+
+    const summary =
+      options.reason?.trim() ||
+      `„${query}“ ${replacedCount}× durch „${replacement}“ ersetzt (Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
+
+    return {
+      mutation: {
+        state: this.state,
+        affectedIds,
+        diff,
+        summary,
+      },
+      replacedCount,
     };
   }
 
@@ -1240,6 +1407,56 @@ export class DomStore {
       state: this.state,
       affectedIds: diff.addedIds.length > 0 ? diff.addedIds : diff.modifiedNodes.map((m) => m.id),
       diff,
+      summary,
+    };
+  }
+
+  restoreCurrentVersion(): MutationResult {
+    this.syncFromDiskIfChanged();
+    if (this.history.redoStack.length === 0) {
+      return {
+        state: this.state,
+        affectedIds: [],
+        diff: null,
+        summary: 'Du befindest dich bereits auf der neuesten Version.',
+      };
+    }
+
+    const restoredSnapshot: DocSnapshot = {
+      title: this.state.title,
+      sourceFile: this.state.sourceFile,
+      bodyHtml: this.state.bodyHtml,
+    };
+    const prevDriveFileId = this.state.driveFileId ?? null;
+    const prevDriveFileName = this.state.driveFileName ?? null;
+
+    // Preserve the entire timeline (including the previous latest version) in undoStack,
+    // then append the restored old state as the new current head version at the end of the queue.
+    const timelineForward = this.history.redoStack.slice().reverse();
+    this.history.undoStack.push(restoredSnapshot, ...timelineForward);
+    while (this.history.undoStack.length > MAX_HISTORY) {
+      this.history.undoStack.shift();
+    }
+    this.history.redoStack = [];
+
+    this.state = {
+      ...this.buildNormalizedState(
+        restoredSnapshot.bodyHtml,
+        restoredSnapshot.title,
+        restoredSnapshot.sourceFile,
+        this.state.docVersion + 1,
+      ),
+      driveFileId: prevDriveFileId,
+      driveFileName: prevDriveFileName,
+    };
+
+    const total = this.history.undoStack.length;
+    const summary = `Alter Stand als neue Zwischenversion übernommen (Schritt ${total}/${total}, Revision ${this.state.docVersion}).`;
+    this.persist(null);
+    return {
+      state: this.state,
+      affectedIds: [],
+      diff: null,
       summary,
     };
   }

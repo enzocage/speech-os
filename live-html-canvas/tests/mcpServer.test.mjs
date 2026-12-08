@@ -52,18 +52,40 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.ok(!/<script[^>]+src=/i.test(item.text));
     assert.ok(!/<link[^>]+rel=["']stylesheet["']/i.test(item.text));
     const stepperCloseIdx = item.text.indexOf('id="btn-redo"');
+    const restoreBtnIdx = item.text.indexOf('id="btn-restore-version"');
     const clearBtnIdx = item.text.indexOf('id="btn-clear-diff"');
     const toggleDiffIdx = item.text.indexOf('id="btn-toggle-diff"');
-    assert.ok(stepperCloseIdx !== -1 && clearBtnIdx !== -1 && toggleDiffIdx !== -1);
-    assert.ok(stepperCloseIdx < clearBtnIdx && clearBtnIdx < toggleDiffIdx);
+    assert.ok(stepperCloseIdx !== -1 && restoreBtnIdx !== -1 && clearBtnIdx !== -1 && toggleDiffIdx !== -1);
+    assert.ok(stepperCloseIdx < restoreBtnIdx && restoreBtnIdx < clearBtnIdx && clearBtnIdx < toggleDiffIdx);
+    assert.match(item.text, /<button[^>]*id="btn-restore-version"[^>]*\bhidden\b[^>]*>Wiederherstellen<\/button>/);
+    assert.match(item.text, /<div[^>]*id="restore-overlay"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-restore-confirm"[^>]*>Ja, wiederherstellen<\/button>/);
     assert.match(item.text, /<button[^>]*id="btn-clear-diff"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-clear-focus"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="stat-focus"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-load-file"[^>]*>Laden<\/button>/);
     assert.match(item.text, /<button[^>]*id="btn-save-file"[^>]*>Speichern<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-save-as"[^>]*>Speichern unter<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-drive-toggle"[^>]*>Drive<\/button>/);
+    assert.match(item.text, /<div[^>]*id="drive-bar"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-help-toggle"[^>]*>\? Hilfe<\/button>/);
+    assert.match(item.text, /<div[^>]*id="help-overlay"[^>]*\bhidden\b/);
     assert.match(item.text, /<input[^>]*id="file-input-html"[^>]*type="file"/);
     assert.match(item.text, /<aside[^>]*id="focus-ruler"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-search-toggle"[^>]*>Suchen<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-toc-toggle"[^>]*>Inhalt<\/button>/);
+    assert.match(item.text, /<nav[^>]*id="toc-sidebar"[^>]*\bhidden\b/);
+    assert.match(item.text, /<div[^>]*id="toc-resizer"[^>]*\bhidden\b/);
+    assert.match(item.text, /<div[^>]*id="search-bar"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-replace-all"[^>]*>Alle ersetzen<\/button>/);
     assert.match(item.text, /<button[^>]*id="btn-toggle-diff"[^>]*>Diff: Verlauf<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-font-dec"[^>]*>A−<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-font-reset"[^>]*>100%<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-font-inc"[^>]*>A\+<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-col-dec"[^>]*>Sp\. −<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-col-mode"[^>]*>Auto<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-col-inc"[^>]*>Sp\. \+<\/button>/);
+    assert.match(item.text, /<div[^>]*id="column-handles"[^>]*>/);
     assert.ok(!item.text.includes('>Diff: An<'));
 
     // Call canvas_action with {} (manual launch contract)
@@ -170,8 +192,31 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(undone.structuredContent.docVersion, 4);
     assert.equal(undone.structuredContent.historyIndex, 1);
     assert.equal(undone.structuredContent.historyTotal, 2);
+    assert.equal(undone.structuredContent.canRedo, true);
     assert.deepEqual(undone.structuredContent.diff.addedIds, ['li-1', 'li-2']);
     assert.equal(undone.structuredContent.diff.focusNodeId, 'li-1');
+
+    // Restore older state as new intermediate version via app_ui_command (keeps previous version in history)
+    const restoredVersion = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'restore_version' },
+    });
+    assert.equal(restoredVersion.isError, undefined);
+    assert.equal(restoredVersion.structuredContent.docVersion, 5);
+    assert.equal(restoredVersion.structuredContent.canRedo, false);
+    assert.equal(restoredVersion.structuredContent.canUndo, true);
+    assert.equal(restoredVersion.structuredContent.historyIndex, 3);
+    assert.equal(restoredVersion.structuredContent.historyTotal, 3);
+    assert.ok(restoredVersion.structuredContent.bodyHtml.includes('data-node-id="li-1"'));
+
+    // Stepping back once returns to the previous version where li-1/li-2 were deleted
+    const backToPrevHead = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'undo' },
+    });
+    assert.equal(backToPrevHead.structuredContent.historyIndex, 2);
+    assert.equal(backToPrevHead.structuredContent.historyTotal, 3);
+    assert.ok(!backToPrevHead.structuredContent.bodyHtml.includes('data-node-id="li-1"'));
 
     // Load HTML via app_ui_command, export clean HTML preserving shell, and save/reload on disk
     const loadedUi = await client.callTool({
@@ -217,6 +262,71 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(loadedDisk.isError, undefined);
     assert.equal(loadedDisk.structuredContent.sourceFile, diskPath);
     assert.ok(loadedDisk.structuredContent.bodyHtml.includes('Hallo Disk'));
+
+    // Keyword search & replace: single occurrence via app_ui_command, then replaceAll via canvas_action
+    await client.callTool({
+      name: 'app_ui_command',
+      arguments: {
+        command: 'load_html',
+        html: '<p>Alpha Beta alpha Alphabet.</p><p>Noch ein alpha hier.</p>',
+        title: 'Search Replace Test',
+      },
+    });
+    const replacedOne = await client.callTool({
+      name: 'app_ui_command',
+      arguments: {
+        command: 'replace_text',
+        query: 'alpha',
+        replacement: 'OMEGA',
+        matchCase: false,
+        wholeWord: true,
+        replaceAll: false,
+        occurrenceIndex: 1,
+      },
+    });
+    assert.equal(replacedOne.isError, undefined);
+    assert.ok(replacedOne.structuredContent.bodyHtml.includes('Alpha Beta OMEGA Alphabet.'));
+    assert.ok(replacedOne.structuredContent.bodyHtml.includes('Noch ein alpha hier.'));
+
+    const replacedAll = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'replace_text',
+        query: 'alpha',
+        replacement: 'GAMMA',
+        matchCase: false,
+        wholeWord: true,
+        replaceAll: true,
+      },
+    });
+    assert.equal(replacedAll.isError, undefined);
+    assert.ok(replacedAll.structuredContent.bodyHtml.includes('GAMMA Beta OMEGA Alphabet.'));
+    assert.ok(replacedAll.structuredContent.bodyHtml.includes('Noch ein GAMMA hier.'));
+
+    // Google Drive metadata linking & clean staging export
+    const driveLinked = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'set_drive_meta',
+        driveFileId: '1AbCdEfGhIjKlMnOp',
+        driveFileName: 'konzept.html',
+      },
+    });
+    assert.equal(driveLinked.isError, undefined);
+    assert.equal(driveLinked.structuredContent.driveFileId, '1AbCdEfGhIjKlMnOp');
+    assert.equal(driveLinked.structuredContent.driveFileName, 'konzept.html');
+
+    const driveStaged = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'stage_drive_export' },
+    });
+    assert.equal(driveStaged.isError, undefined);
+    assert.equal(driveStaged.structuredContent.driveFileId, '1AbCdEfGhIjKlMnOp');
+    assert.equal(driveStaged.structuredContent.suggestedFileName, 'konzept.html');
+    assert.ok(fs.existsSync(driveStaged.structuredContent.stagedPath));
+    const stagedRaw = fs.readFileSync(driveStaged.structuredContent.stagedPath, 'utf8');
+    assert.ok(stagedRaw.includes('GAMMA Beta OMEGA Alphabet.'));
+    assert.ok(!stagedRaw.includes('data-node-id='));
   } finally {
     await client.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

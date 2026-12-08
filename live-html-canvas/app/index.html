@@ -20,17 +20,33 @@
             <span id="history-counter" class="step-counter" title="Position in der Änderungs-Historie (max. 100 Schritte)">0 / 0</span>
             <button id="btn-redo" type="button" class="btn btn-step" disabled title="Vorwärts (Strg+Y / Alt+Rechts)">Vorwärts ▶</button>
           </div>
+          <button id="btn-restore-version" type="button" class="btn btn-restore" hidden title="Diesen älteren Stand als neue Zwischenversion in die Historie übernehmen">Wiederherstellen</button>
           <button id="btn-clear-diff" type="button" class="btn btn-clear-diff" hidden title="Diff-Formatierungen aus dem HTML-Text entfernen (Esc)">Clear ×</button>
           <button id="btn-toggle-diff" type="button" class="btn" title="Diff-Markierungen umschalten: Verlauf (nur Zurück/Vorwärts) / Immer / Aus">Diff: Verlauf</button>
+          <div class="stepper-group" role="group" aria-label="Textgröße anpassen">
+            <button id="btn-font-dec" type="button" class="btn btn-step" title="Text verkleinern (Strg+−)">A−</button>
+            <button id="btn-font-reset" type="button" class="btn btn-step step-counter-btn" title="Textgröße auf 100 % zurücksetzen (Strg+0)">100%</button>
+            <button id="btn-font-inc" type="button" class="btn btn-step" title="Text vergrößern (Strg++)">A+</button>
+          </div>
+          <div class="stepper-group" role="group" aria-label="Mehrspaltiges Layout für breite / 8K-Displays">
+            <button id="btn-col-dec" type="button" class="btn btn-step" title="Weniger Spalten (breitere Spalten)">Sp. −</button>
+            <button id="btn-col-mode" type="button" class="btn btn-step step-counter-btn" title="Spaltenmodus: Auto passt Spalten an die Fensterbreite an (Klick: Auto-Reset)">Auto</button>
+            <button id="btn-col-inc" type="button" class="btn btn-step" title="Mehr Spalten (mehr Text im Viewport)">Sp. +</button>
+          </div>
           <button id="btn-toggle-sound" type="button" class="btn btn-accent" title="Akustisches Bestätigungssignal bei Befehlsannahme umschalten">Ton: An</button>
           <button id="btn-mode" type="button" class="btn btn-mode" title="Zwischen Delta-Modus und Pure-Pointer-Sparmodus wechseln">Modus: Delta</button>
           <button id="btn-clear-sel" type="button" class="btn" hidden title="Absatzmarkierung aufheben (Esc)">Auswahl ×</button>
           <button id="btn-clear-focus" type="button" class="btn btn-clear-focus" hidden title="Antwort-Fokus und Hervorhebung aufheben (Esc)">Fokus ×</button>
           <button id="btn-share-chat" type="button" class="btn btn-accent" hidden title="Markierten Fokus direkt als Nachricht an die Konversation senden">In Chat teilen</button>
-          <button id="btn-load-file" type="button" class="btn" title="Lokale HTML-Datei von Festplatte laden (oder per Drag & Drop ins Fenster ziehen)">Laden</button>
-          <button id="btn-save-file" type="button" class="btn" title="Aktuelles HTML auf Festplatte speichern (Strg+S, Shift+Klick für Speichern unter)">Speichern</button>
+          <button id="btn-toc-toggle" type="button" class="btn" title="Inhaltsverzeichnis links ein-/ausblenden">Inhalt</button>
+          <button id="btn-search-toggle" type="button" class="btn" title="Stichwortsuche & Ersetzen öffnen (Strg+F / Strg+H)">Suchen</button>
+          <button id="btn-load-file" type="button" class="btn" title="Lokale HTML-Datei im Explorer auswählen und laden (oder per Drag & Drop ins Fenster ziehen)">Laden</button>
+          <button id="btn-save-file" type="button" class="btn" title="Aktuelles HTML speichern (Strg+S; öffnet Explorer, wenn noch kein Pfad verknüpft ist)">Speichern</button>
+          <button id="btn-save-as" type="button" class="btn" title="Speicherpfad im Windows-Explorer wählen (Strg+Shift+S)">Speichern unter</button>
+          <button id="btn-drive-toggle" type="button" class="btn" title="HTML aus Google Drive laden oder auf Google Drive speichern">Drive</button>
           <input id="file-input-html" type="file" accept=".html,.htm,text/html" hidden />
           <button id="btn-reset-demo" type="button" class="btn btn-subtle" title="Demo-Dokument wiederherstellen">Demo</button>
+          <button id="btn-help-toggle" type="button" class="btn" title="Hilfe & Tastenkürzel anzeigen (F1)">? Hilfe</button>
         </div>
       </div>
       <div id="attention-bar" class="attention-bar" aria-live="polite">
@@ -40,14 +56,137 @@
         <button id="stat-focus" type="button" class="stat-chip stat-chip-focus" hidden title="Klicken, um zur nächsten hervorgehobenen Textstelle zu springen">Fokus: –</button>
         <span id="stat-toast" class="stat-toast"></span>
       </div>
+      <div id="search-bar" class="search-bar" hidden role="search" aria-label="Stichwortsuche und Ersetzen">
+        <div class="search-row">
+          <input id="search-input" type="text" class="search-input" placeholder="Stichwort suchen…" autocomplete="off" spellcheck="false" />
+          <span id="search-count" class="search-count">0 Treffer</span>
+          <button id="btn-search-prev" type="button" class="btn btn-icon" title="Vorheriger Treffer (Shift+Enter)" disabled>▲</button>
+          <button id="btn-search-next" type="button" class="btn btn-icon" title="Nächster Treffer (Enter)" disabled>▼</button>
+          <button id="btn-search-case" type="button" class="btn btn-subtle" title="Groß-/Kleinschreibung beachten">Aa</button>
+          <button id="btn-search-word" type="button" class="btn btn-subtle" title="Nur ganze Wörter finden">Wort</button>
+          <button id="btn-search-close" type="button" class="btn btn-subtle" title="Suche schließen (Esc)">×</button>
+        </div>
+        <div class="search-row">
+          <input id="replace-input" type="text" class="search-input" placeholder="Ersetzen durch…" autocomplete="off" spellcheck="false" />
+          <button id="btn-replace-one" type="button" class="btn btn-accent" title="Aktuellen Treffer ersetzen" disabled>Ersetzen</button>
+          <button id="btn-replace-all" type="button" class="btn" title="Alle Treffer im Dokument ersetzen" disabled>Alle ersetzen</button>
+        </div>
+      </div>
+      <div id="save-path-bar" class="search-bar" hidden aria-label="Speicherpfad auf Festplatte">
+        <div class="search-row">
+          <input id="save-path-input" type="text" class="search-input" placeholder="Pfad zum Speichern (z. B. C:\Users\...\dokument.html)" autocomplete="off" spellcheck="false" />
+          <button id="btn-save-path-confirm" type="button" class="btn btn-accent">Auf Festplatte speichern</button>
+          <button id="btn-save-path-cancel" type="button" class="btn btn-subtle" title="Abbrechen (Esc)">×</button>
+        </div>
+      </div>
+      <div id="drive-bar" class="search-bar" hidden aria-label="Google Drive Laden und Speichern">
+        <div class="search-row">
+          <input id="drive-target-input" type="text" class="search-input" placeholder="Google Drive: Dateiname, Suche oder Drive-URL / File-ID (leer = Dateien auflisten)" autocomplete="off" spellcheck="false" />
+          <button id="btn-drive-load" type="button" class="btn" title="Datei von Google Drive suchen oder laden">Von Drive laden</button>
+          <button id="btn-drive-save" type="button" class="btn btn-accent" title="Aktuelles HTML auf Google Drive speichern (Shift+Klick = als neue Datei hochladen)">Auf Drive speichern</button>
+          <button id="btn-drive-close" type="button" class="btn btn-subtle" title="Google-Drive-Leiste schließen (Esc)">×</button>
+        </div>
+        <div id="drive-status-row" class="search-row" hidden>
+          <span id="drive-status-label" class="meta-pill"></span>
+        </div>
+      </div>
     </header>
 
     <div id="canvas-stage" class="canvas-stage">
+      <nav id="toc-sidebar" class="toc-sidebar" hidden aria-label="Inhaltsverzeichnis">
+        <div class="toc-header">
+          <span class="toc-title">Inhaltsverzeichnis</span>
+          <button id="btn-toc-close" type="button" class="btn btn-icon btn-subtle" title="Inhaltsverzeichnis schließen">×</button>
+        </div>
+        <div id="toc-list" class="toc-list"></div>
+      </nav>
+      <div id="toc-resizer" class="toc-resizer" hidden role="separator" aria-orientation="vertical" aria-label="Breite des Inhaltsverzeichnisses anpassen" title="Ziehen zum Anpassen der Breite (Doppelklick: 20 %)"></div>
       <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
         <div id="drop-overlay" class="drop-overlay" hidden>HTML-Datei hier ablegen zum Laden</div>
         <article id="canvas-body" class="canvas-body"></article>
+        <div id="column-handles" class="column-handles" aria-hidden="true"></div>
       </main>
       <aside id="focus-ruler" class="focus-ruler" hidden aria-label="Positionen hervorgehobener Textstellen"></aside>
+    </div>
+
+    <div id="help-overlay" class="help-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div class="help-card">
+        <div class="help-header">
+          <h2 id="help-title" class="help-title">Live HTML Canvas — Hilfe &amp; Bedienung</h2>
+          <button id="btn-help-close" type="button" class="btn btn-subtle" title="Hilfe schließen (Esc)">Schließen ×</button>
+        </div>
+        <div class="help-body">
+          <section class="help-section">
+            <h3>1. Sprach- &amp; Chat-Fokus (ID-Pointer)</h3>
+            <ul>
+              <li><strong>Markierung (höchste Priorität):</strong> Klicke einen Absatz an oder markiere eine Textspanne — der Agent bearbeitet genau diesen Bereich.</li>
+              <li><strong>Mauszeiger &amp; Trail:</strong> Zeige einfach mit der Maus auf einen oder mehrere Absätze, während du sprichst („ändere das hier und streiche das darunter“).</li>
+              <li><strong>Sichtbarer Ausschnitt:</strong> Ohne Markierung oder Zeiger bezieht sich der Agent auf die aktuell im Viewport sichtbaren Blöcke.</li>
+            </ul>
+          </section>
+
+          <section class="help-section">
+            <h3>2. Antwort-Highlighting &amp; Scrollbar-Leiste</h3>
+            <ul>
+              <li>Bei inhaltlichen Fragen zum Text hebt der Agent alle relevanten Stellen <strong>bernsteinfarben</strong> hervor und scrollt automatisch zur wichtigsten Stelle.</li>
+              <li>Rechts neben der Scrollbar erscheinen <strong>anklickbare Balken</strong> für alle im Dokument verstreuten Fundstellen (mit Textvorschau im Tooltip).</li>
+              <li>Klick auf den <code>Fokus</code>-Chip springt weiter; <code>Fokus ×</code>, <code>Esc</code> oder ein Klick auf leere Fläche hebt die Hervorhebung auf.</li>
+            </ul>
+          </section>
+
+          <section class="help-section">
+            <h3>3. Inhaltsverzeichnis, Suche &amp; Verlauf</h3>
+            <ul>
+              <li><strong>Inhalt:</strong> Blendet links das Überschriften-Inhaltsverzeichnis (20 % Breite) ein. Die Trennlinie ist frei verschiebbar; <strong>Doppelklick</strong> setzt auf 20 % zurück.</li>
+              <li><strong>Suchen &amp; Ersetzen:</strong> Live-Stichwortsuche mit <code>Aa</code> (Groß-/Kleinschreibung), <code>Wort</code> (ganze Wörter), Einzel- und Alles-Ersetzen sowie blauen Scrollbar-Markern.</li>
+              <li><strong>Spalten &amp; Textgröße (4K/8K):</strong> Mit <code>Sp. −</code> / <code>Auto</code> / <code>Sp. +</code> füllt der Text beliebig viele Spalten mit minimalem Weißraum. Die Spaltentrennlinien lassen sich direkt per Maus greifen und verschieben (Doppelklick: Auto). Mit <code>A−</code> / <code>100%</code> / <code>A+</code> passt du die Textgröße an.</li>
+              <li><strong>Verlauf &amp; Diffs:</strong> Bis zu 100 Schritte <code>◀ Zurück</code> / <code>Vorwärts ▶</code> mit Wort-für-Wort-Diffs (<code>Verlauf</code> / <code>Immer</code> / <code>Aus</code>). Bei älteren Ständen übernimmt <code>Wiederherstellen</code> den angezeigten Stand als neue Zwischenversion, ohne die bisherige Version zu verlieren.</li>
+            </ul>
+          </section>
+
+          <section class="help-section">
+            <h3>4. Laden, Speichern &amp; Google Drive</h3>
+            <ul>
+              <li><strong>Laden:</strong> Öffnet den Windows-Explorer-Dialog für lokale <code>.html</code>-Dateien — oder ziehe eine Datei einfach per <strong>Drag &amp; Drop</strong> ins Fenster.</li>
+              <li><strong>Speichern / Speichern unter:</strong> Speichert sauberes HTML (ohne interne IDs) direkt auf Festplatte bzw. mit freier Pfadwahl im Explorer.</li>
+              <li><strong>Drive:</strong> Lädt <code>.html</code>-Dateien oder Google Docs aus Google Drive und speichert bzw. aktualisiert sie direkt zurück in Drive.</li>
+            </ul>
+          </section>
+
+          <section class="help-section">
+            <h3>5. Tastenkürzel</h3>
+            <table class="help-shortcuts">
+              <tbody>
+                <tr><td><kbd>Strg</kbd> + <kbd>F</kbd></td><td>Stichwortsuche öffnen</td></tr>
+                <tr><td><kbd>Strg</kbd> + <kbd>H</kbd></td><td>Suchen &amp; Ersetzen öffnen</td></tr>
+                <tr><td><kbd>Strg</kbd> + <kbd>S</kbd></td><td>Auf Festplatte speichern</td></tr>
+                <tr><td><kbd>Strg</kbd> + <kbd>Shift</kbd> + <kbd>S</kbd></td><td>Speichern unter (Explorer-Dialog)</td></tr>
+                <tr><td><kbd>Strg</kbd> + <kbd>Z</kbd> / <kbd>Y</kbd></td><td>Rückgängig / Vorwärts (auch <kbd>Alt</kbd> + <kbd>←</kbd>/<kbd>→</kbd>)</td></tr>
+                <tr><td><kbd>Strg</kbd> + <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd></td><td>Textgröße vergrößern / verkleinern / 100 %</td></tr>
+                <tr><td><kbd>F1</kbd></td><td>Diese Hilfe ein-/ausblenden</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td>Overlay, Suche, Fokus oder Diff-Ansicht schließen</td></tr>
+              </tbody>
+            </table>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div id="restore-overlay" class="help-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="restore-dialog-title" aria-describedby="restore-dialog-desc">
+      <div class="confirm-card">
+        <div class="help-header">
+          <h2 id="restore-dialog-title" class="help-title">Stand wiederherstellen?</h2>
+          <button id="btn-restore-close" type="button" class="btn btn-subtle" title="Abbrechen (Esc)">×</button>
+        </div>
+        <div class="confirm-body">
+          <p id="restore-dialog-desc">Möchtest du diesen älteren Stand als neue Zwischenversion in die Historie übernehmen?</p>
+          <p class="confirm-hint">Die vorherige Version bleibt erhalten — du kannst jederzeit über <strong>◀ Zurück</strong> wieder dorthin zurückgehen.</p>
+        </div>
+        <div class="confirm-actions">
+          <button id="btn-restore-cancel" type="button" class="btn">Abbrechen</button>
+          <button id="btn-restore-confirm" type="button" class="btn btn-restore-confirm">Ja, wiederherstellen</button>
+        </div>
+      </div>
     </div>
   </div>
   <script type="module" src="/src/main.ts"></script>

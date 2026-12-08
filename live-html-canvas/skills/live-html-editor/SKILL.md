@@ -19,8 +19,10 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
    - `action: "delete_node"` (`nodeId` or `nodeIds`, optional `reason`): Removes one or multiple block nodes in a single undoable step.
    - `action: "undo"` / `"redo"`: Steps backward/forward through up to 100 persisted revisions with visual diff highlights.
    - `action: "load_html"` (`html`, optional `title`): Replaces the active document with new HTML.
-   - `action: "load_file"` (`filePath`): Loads a local `.html` file from disk into the canvas.
+   - `action: "load_file"` (`filePath`, optional `driveFileId`, `driveFileName`): Loads a local `.html` file from disk into the canvas (and optionally links it to a Google Drive file ID).
    - `action: "save_file"` (optional `filePath`): Writes the normalized HTML document back to `filePath` (or the previously loaded `sourceFile`).
+   - `action: "set_drive_meta"` (`driveFileId`, optional `driveFileName`): Links or unlinks the active document with a Google Drive file ID for 1-click updates.
+   - `action: "replace_text"` (`query`, `replacement`, optional `matchCase`, `wholeWord`, `replaceAll`, `reason`): Safely searches and replaces text inside HTML text nodes in one undoable step.
    - `action: "reset_demo"`: Restores the built-in German demo article.
 
 2. **`canvas_read`** (Read-only, does not trigger side panel redraw):
@@ -48,3 +50,14 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
 1. Extract the visible IDs from `<canvas_focus view="...[id1..idN]">` or ask `canvas_read(mode="nodes", nodeIds=[...])` for those visible blocks.
 2. Optionally highlight the referenced blocks via `canvas_action(action="focus_nodes", nodeIds=[...], reason="Sichtbarer Ausschnitt")`.
 3. Summarize the content concisely in plain spoken language so it also becomes available in the conversation history for follow-up questions.
+
+### D. Load & Save HTML via Google Drive (`gdrive` CLI)
+1. **Load from Google Drive:**
+   - Find the file via `gdrive readonly search --name-contains "<name>"` or `gdrive readonly ls` (or extract `FILE_ID` from a `drive.google.com` URL).
+   - For `.html` files: `gdrive readonly download <FILE_ID> --out <temp_path.html>`.
+   - For Google Docs: `gdrive readonly export <FILE_ID> <temp_path.html> --format html`.
+   - Load into canvas with `canvas_action(action="load_file", filePath="<temp_path.html>", driveFileId="<FILE_ID>", driveFileName="<name>")`.
+2. **Save to Google Drive:**
+   - Export clean HTML to a local file via `canvas_action(action="save_file", filePath="<temp_path.html>")` (or use the `stagedPath` provided by the Drive toolbar button).
+   - If updating an existing Drive file: `gdrive mutate update <FILE_ID> "<path>"`.
+   - If uploading as a new file: `gdrive mutate upload "<path>"` (optionally `--parent <FOLDER_ID>`), then bind the returned ID via `canvas_action(action="set_drive_meta", driveFileId="<NEW_ID>", driveFileName="<name>")`.
