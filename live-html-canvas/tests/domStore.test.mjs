@@ -264,3 +264,53 @@ test('DomStore loadFile imports Markdown (.md) with frontmatter, GFM tables, tas
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('DomStore supports evolutionary Rebirth chain, generation switching, predecessor reads, and persistence', () => {
+  const dir = makeTempDir('lhc-evolution-');
+  try {
+    const store = new DomStore(dir);
+    store.loadHtml('<h1>Konzept V1</h1><p>Spezifische Kennzahl: 520 EUR DB pro Monat.</p>', 'Mein Konzept');
+    assert.equal(store.getChain().generations.length, 1);
+    assert.equal(store.getChain().activeId, 'gen-1');
+
+    // Initiate Rebirth -> creates Gen 2 cleanly from zero linked to gen-1
+    const rebirth = store.rebirthDocument({ goal: 'Fokus auf B2B-Track B' });
+    assert.equal(rebirth.state.generation, 2);
+    assert.equal(rebirth.state.generationId, 'gen-2');
+    assert.equal(rebirth.state.parentId, 'gen-1');
+    assert.ok(rebirth.state.bodyHtml.includes('Fokus auf B2B-Track B'));
+    // Must not blindly copy Gen 1 body text
+    assert.ok(!rebirth.state.bodyHtml.includes('520 EUR DB pro Monat'));
+    assert.equal(store.getChain().generations.length, 2);
+    assert.equal(store.getChain().activeId, 'gen-2');
+
+    // Read predecessor from Gen 2
+    const predSearch = store.read({ mode: 'search', target: 'predecessor', query: '520 EUR' });
+    assert.equal(predSearch.generation, 1);
+    assert.equal(predSearch.nodes.length, 1);
+    assert.ok(predSearch.nodes[0].text.includes('520 EUR DB'));
+
+    // Edit Gen 2 independently
+    store.replaceNode('p-2', '<p>Neu kristallisierter Kern für Gen 2.</p>');
+
+    // Switch back to Gen 1 and verify Gen 1 is intact
+    const backToGen1 = store.switchGeneration(1);
+    assert.equal(backToGen1.state.generation, 1);
+    assert.ok(backToGen1.state.bodyHtml.includes('520 EUR DB pro Monat'));
+
+    // Switch back to Gen 2 and verify Gen 2 edits survived
+    const backToGen2 = store.switchGeneration('gen-2');
+    assert.equal(backToGen2.state.generation, 2);
+    assert.ok(backToGen2.state.bodyHtml.includes('Neu kristallisierter Kern für Gen 2.'));
+
+    // Fresh DomStore instance reloads full evolution chain from disk
+    const reloaded = new DomStore(dir);
+    const chain = reloaded.getChain();
+    assert.equal(chain.generations.length, 2);
+    assert.equal(chain.activeId, 'gen-2');
+    const predState = reloaded.getPredecessorState();
+    assert.ok(predState && predState.bodyHtml.includes('520 EUR DB pro Monat'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

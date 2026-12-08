@@ -11,7 +11,12 @@ import {
 } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { AttentionStore } from './attentionStore.js';
-import { DomStore, MAX_HISTORY, type MutationResult } from './domStore.js';
+import {
+  DomStore,
+  MAX_HISTORY,
+  type EvolutionChainState,
+  type MutationResult,
+} from './domStore.js';
 
 export { AttentionStore } from './attentionStore.js';
 export { DomStore } from './domStore.js';
@@ -20,11 +25,19 @@ export { isMarkdownFileName, markdownToHtml } from '../../shared/markdown.js';
 export const APP_URI = 'ui://live-html-canvas/browser.html';
 const MAX_INLINE_HTML_BYTES = 350_000;
 
+export interface ReferenceFocusGroup {
+  index: number;
+  nodeIds: string[];
+  label?: string;
+  quotes?: string[];
+}
+
 export interface ReferenceFocusState {
   seq: number;
   nodeIds: string[];
   quotes?: string[];
   label?: string;
+  groups?: ReferenceFocusGroup[];
   updatedAt: number;
 }
 
@@ -35,11 +48,32 @@ function readReferenceFocus(dataDir: string): ReferenceFocusState {
       return { seq: 0, nodeIds: [], updatedAt: 0 };
     }
     const raw = JSON.parse(fs.readFileSync(focusPath, 'utf8')) as Partial<ReferenceFocusState>;
+    const rawGroups = Array.isArray(raw.groups)
+      ? raw.groups
+          .filter(
+            (g): g is ReferenceFocusGroup =>
+              Boolean(g) &&
+              typeof g.index === 'number' &&
+              g.index >= 1 &&
+              g.index <= 10 &&
+              Array.isArray(g.nodeIds),
+          )
+          .map((g) => ({
+            index: Math.round(g.index),
+            nodeIds: g.nodeIds.filter((id): id is string => typeof id === 'string'),
+            label: typeof g.label === 'string' && g.label.trim().length > 0 ? g.label : undefined,
+            quotes: Array.isArray(g.quotes)
+              ? g.quotes.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+              : undefined,
+          }))
+          .filter((g) => g.nodeIds.length > 0)
+      : undefined;
     return {
       seq: typeof raw.seq === 'number' ? raw.seq : 0,
       nodeIds: Array.isArray(raw.nodeIds) ? raw.nodeIds.filter((id): id is string => typeof id === 'string') : [],
       quotes: Array.isArray(raw.quotes) ? raw.quotes.filter((q): q is string => typeof q === 'string' && q.trim().length > 0) : undefined,
       label: typeof raw.label === 'string' && raw.label.trim().length > 0 ? raw.label : undefined,
+      groups: rawGroups && rawGroups.length > 0 ? rawGroups : undefined,
       updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
     };
   } catch {
@@ -203,6 +237,8 @@ function buildCanvasPayload(
   result: MutationResult,
   attentionMode: 'delta' | 'pure-pointer',
   referenceFocus?: ReferenceFocusState,
+  chain?: EvolutionChainState,
+  extra?: { autoOpenSplit?: boolean },
 ) {
   const { state, affectedIds, diff, summary } = result;
   const htmlBytes = Buffer.byteLength(state.bodyHtml, 'utf8');
@@ -212,6 +248,11 @@ function buildCanvasPayload(
     content: [{ type: 'text' as const, text: summary }],
     structuredContent: {
       docVersion: state.docVersion,
+      generationId: state.generationId ?? chain?.activeId ?? 'gen-1',
+      generation: state.generation ?? 1,
+      parentId: state.parentId ?? null,
+      chain,
+      autoOpenSplit: extra?.autoOpenSplit,
       title: state.title,
       sourceFile: state.sourceFile,
       driveFileId: state.driveFileId ?? null,
@@ -313,13 +354,15 @@ export function createCanvasServer(dataDir: string): {
     {
       title: 'Live HTML Canvas',
       description:
-        'Öffnet, lädt, fokussiert oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, load_html, load_file, save_file, set_drive_meta, replace_node, batch_replace, replace_text, insert_after, insert_before, delete_node, undo, redo, restore_version, reset_demo).',
+        'Öffnet, lädt, fokussiert, evolviert (Rebirth/Generation-Wechsel) oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, rebirth_document, switch_generation, load_html, load_file, save_file, set_drive_meta, replace_node, batch_replace, replace_text, insert_after, insert_before, delete_node, undo, redo, restore_version, reset_demo).',
       inputSchema: {
         action: z
           .enum([
             'open',
             'focus_nodes',
             'clear_focus',
+            'rebirth_document',
+            'switch_generation',
             'load_html',
             'load_file',
             'save_file',
@@ -337,6 +380,16 @@ export function createCanvasServer(dataDir: string): {
           ])
           .optional()
           .describe('Auszuführende Aktion (Standard: open).'),
+        generationId: z
+          .string()
+          .optional()
+          .describe('Ziel-Generation-ID (z. B. "gen-1", "gen-2") für switch_generation.'),
+        generation: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe('Ziel-Generationsnummer (z. B. 1, 2) für switch_generation.'),
         nodeId: z
           .string()
           .optional()
@@ -349,6 +402,33 @@ export function createCanvasServer(dataDir: string): {
           .array(z.string())
           .optional()
           .describe('Optionale kurze Textpassagen innerhalb der fokussierten Knoten für zusätzliche Inline-Markierung bei focus_nodes.'),
+        groups: z
+          .array(
+            z.object({
+              number: z
+                .number()
+                .int()
+                .min(1)
+                .max(10)
+                .optional()
+                .describe('Optionale Nummer 1–10 (bestimmt Farbe und Badge; Standard: fortlaufend ab 1).'),
+              nodeIds: z
+                .array(z.string())
+                .min(1)
+                .describe('Knoten-IDs dieser Fokus-Gruppe (wichtigster Knoten zuerst).'),
+              label: z
+                .string()
+                .optional()
+                .describe('Kurzes Stichwort/Thema dieser Fokus-Gruppe.'),
+              quotes: z
+                .array(z.string())
+                .optional()
+                .describe('Optionale kurze Textpassagen innerhalb dieser Gruppe.'),
+            }),
+          )
+          .max(10)
+          .optional()
+          .describe('Bis zu 10 farblich und nummerisch getrennte Fokus-Bereiche (1–10) für mehrteilige Antworten bei focus_nodes.'),
         patches: z
           .array(
             z.object({
@@ -419,12 +499,63 @@ export function createCanvasServer(dataDir: string): {
       try {
         if (action === 'focus_nodes') {
           const state = domStore.getState();
+          const uniqueValidIds: string[] = [];
+          const seen = new Set<string>();
+          const validGroups: ReferenceFocusGroup[] = [];
+
+          if (Array.isArray(args.groups) && args.groups.length > 0) {
+            const usedNumbers = new Set<number>();
+            let nextAutoNum = 1;
+            for (const g of args.groups.slice(0, 10)) {
+              const groupValidIds: string[] = [];
+              const groupSeen = new Set<string>();
+              for (const id of g.nodeIds) {
+                const trimmed = id.trim();
+                if (!trimmed || groupSeen.has(trimmed)) continue;
+                if (state.nodesById[trimmed]) {
+                  groupSeen.add(trimmed);
+                  groupValidIds.push(trimmed);
+                  if (!seen.has(trimmed)) {
+                    seen.add(trimmed);
+                    uniqueValidIds.push(trimmed);
+                  }
+                }
+              }
+              if (groupValidIds.length === 0) continue;
+
+              let idx: number;
+              if (
+                typeof g.number === 'number' &&
+                Number.isInteger(g.number) &&
+                g.number >= 1 &&
+                g.number <= 10 &&
+                !usedNumbers.has(g.number)
+              ) {
+                idx = g.number;
+              } else {
+                while (usedNumbers.has(nextAutoNum) && nextAutoNum <= 10) {
+                  nextAutoNum += 1;
+                }
+                if (nextAutoNum > 10) break;
+                idx = nextAutoNum;
+              }
+              usedNumbers.add(idx);
+              const groupQuotes = g.quotes
+                ?.map((q) => q.trim())
+                .filter((q) => q.length > 0);
+              validGroups.push({
+                index: idx,
+                nodeIds: groupValidIds,
+                label: g.label?.trim() || undefined,
+                quotes: groupQuotes && groupQuotes.length > 0 ? groupQuotes : undefined,
+              });
+            }
+          }
+
           const requestedIds = [
             ...(args.nodeIds ?? []),
             ...(args.nodeId ? [args.nodeId] : []),
           ];
-          const uniqueValidIds: string[] = [];
-          const seen = new Set<string>();
           for (const id of requestedIds) {
             const trimmed = id.trim();
             if (!trimmed || seen.has(trimmed)) continue;
@@ -435,9 +566,9 @@ export function createCanvasServer(dataDir: string): {
           }
           if (uniqueValidIds.length === 0) {
             return errorResult(
-              requestedIds.length === 0
-                ? 'Für focus_nodes ist "nodeId" oder "nodeIds" erforderlich.'
-                : `Keine der angegebenen Knoten-IDs gefunden: ${requestedIds.join(', ')}`,
+              requestedIds.length === 0 && (!args.groups || args.groups.length === 0)
+                ? 'Für focus_nodes ist "groups", "nodeId" oder "nodeIds" erforderlich.'
+                : `Keine der angegebenen Knoten-IDs gefunden.`,
             );
           }
           const prevFocus = readReferenceFocus(dataDir);
@@ -449,11 +580,16 @@ export function createCanvasServer(dataDir: string): {
             nodeIds: uniqueValidIds,
             quotes: quotes && quotes.length > 0 ? quotes : undefined,
             label: args.reason?.trim() || undefined,
+            groups: validGroups.length > 0 ? validGroups : undefined,
             updatedAt: Date.now(),
           });
           const summary =
             args.reason?.trim() ||
-            `Fokussiert und hervorgehoben: ${uniqueValidIds.join(', ')}.`;
+            (validGroups.length > 0
+              ? `Fokussiert (${validGroups.length} Bereiche): ${validGroups
+                  .map((g) => `#${g.index}${g.label ? ` ${g.label}` : ''} [${g.nodeIds.join(', ')}]`)
+                  .join(' · ')}.`
+              : `Fokussiert und hervorgehoben: ${uniqueValidIds.join(', ')}.`);
           const att = attentionStore.syncDocVersion(state.docVersion);
           writeAgentBusy(dataDir, false);
           return {
@@ -601,6 +737,21 @@ export function createCanvasServer(dataDir: string): {
           case 'restore_version':
             mutation = domStore.restoreCurrentVersion();
             break;
+          case 'rebirth_document':
+            mutation = domStore.rebirthDocument({
+              title: args.title,
+              goal: args.reason,
+              initialHtml: args.html,
+            });
+            break;
+          case 'switch_generation': {
+            const target = args.generationId ?? args.generation;
+            if (target === undefined) {
+              return errorResult('Für switch_generation ist "generationId" oder "generation" erforderlich.');
+            }
+            mutation = domStore.switchGeneration(target);
+            break;
+          }
           case 'reset_demo':
             mutation = domStore.resetDemo();
             break;
@@ -620,7 +771,13 @@ export function createCanvasServer(dataDir: string): {
         if (action !== 'open') {
           writeAgentBusy(dataDir, false);
         }
-        return buildCanvasPayload(mutation, att.mode, referenceFocus);
+        return buildCanvasPayload(
+          mutation,
+          att.mode,
+          referenceFocus,
+          domStore.getChain(),
+          action === 'rebirth_document' ? { autoOpenSplit: true } : undefined,
+        );
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -632,12 +789,20 @@ export function createCanvasServer(dataDir: string): {
     {
       title: 'Read Live HTML Canvas',
       description:
-        'Liest Gliederung, einzelne/mehrere Knoten oder Suchtreffer aus dem aktuellen HTML-Dokument ohne Side-Panel-Redraw.',
+        'Liest Gliederung, einzelne/mehrere Knoten, Suchtreffer oder die Evolutions-Kette aus dem aktiven Dokument oder einer Vorgänger-Generation (target="predecessor" oder generationId) ohne Side-Panel-Redraw.',
       inputSchema: {
         mode: z
-          .enum(['outline', 'node', 'nodes', 'search'])
+          .enum(['outline', 'node', 'nodes', 'search', 'chain'])
           .optional()
-          .describe('Lesemodus (Standard: outline).'),
+          .describe('Lesemodus (Standard: outline; "chain" liefert alle Dokument-Generationen).'),
+        target: z
+          .enum(['active', 'predecessor'])
+          .optional()
+          .describe('Ziel-Dokument: "active" (Standard) oder "predecessor" (Vorgänger-Generation im Rebirth-Dialog).'),
+        generationId: z
+          .string()
+          .optional()
+          .describe('Optionale explizite Generation-ID (z. B. "gen-1"), um eine beliebige Generation zu lesen.'),
         nodeId: z.string().optional().describe('Einzelne Knoten-ID für mode="node".'),
         nodeIds: z
           .array(z.string())
@@ -653,6 +818,8 @@ export function createCanvasServer(dataDir: string): {
       try {
         const res = domStore.read({
           mode: args.mode ?? 'outline',
+          target: args.target,
+          generationId: args.generationId,
           nodeId: args.nodeId,
           nodeIds: args.nodeIds,
           query: args.query,
@@ -751,6 +918,10 @@ export function createCanvasServer(dataDir: string): {
         content: [{ type: 'text' as const, text: `Revision ${state.docVersion}` }],
         structuredContent: {
           docVersion: state.docVersion,
+          generationId: state.generationId ?? 'gen-1',
+          generation: state.generation ?? 1,
+          parentId: state.parentId ?? null,
+          chain: domStore.getChain(),
           title: state.title,
           sourceFile: state.sourceFile,
           driveFileId: state.driveFileId ?? null,
@@ -805,13 +976,16 @@ export function createCanvasServer(dataDir: string): {
     'app_ui_command',
     {
       title: 'Canvas UI Command',
-      description: 'App-only endpoint for toolbar actions (undo, redo, restore_version, set_mode, load_html, load_file, load_file_dialog, reload_file, save_file, save_file_dialog, export_html, stage_drive_export, replace_text, reset_demo, clear_focus).',
+      description: 'App-only endpoint for toolbar actions (undo, redo, restore_version, set_mode, rebirth_document, switch_generation, get_generation_doc, load_html, load_file, load_file_dialog, reload_file, save_file, save_file_dialog, export_html, stage_drive_export, replace_text, reset_demo, clear_focus).',
       inputSchema: {
         command: z.enum([
           'undo',
           'redo',
           'restore_version',
           'set_mode',
+          'rebirth_document',
+          'switch_generation',
+          'get_generation_doc',
           'load_html',
           'load_file',
           'load_file_dialog',
@@ -825,6 +999,9 @@ export function createCanvasServer(dataDir: string): {
           'clear_focus',
         ]),
         mode: z.enum(['delta', 'pure-pointer']).optional(),
+        generationId: z.string().optional(),
+        generation: z.number().int().min(1).optional(),
+        goal: z.string().optional(),
         html: z.string().optional(),
         title: z.string().optional(),
         filePath: z.string().optional(),
@@ -863,6 +1040,44 @@ export function createCanvasServer(dataDir: string): {
               mode = attentionStore.setMode(args.mode).mode;
             }
             break;
+          case 'rebirth_document': {
+            mutation = domStore.rebirthDocument({
+              title: args.title,
+              goal: args.goal,
+              initialHtml: args.html,
+            });
+            break;
+          }
+          case 'switch_generation': {
+            const target = args.generationId ?? args.generation;
+            if (target === undefined) {
+              return errorResult('Parameter "generationId" oder "generation" fehlt für switch_generation.');
+            }
+            mutation = domStore.switchGeneration(target);
+            break;
+          }
+          case 'get_generation_doc': {
+            const targetId = args.generationId || domStore.getState().parentId;
+            if (!targetId) {
+              return errorResult('Keine Vorgänger- oder Ziel-Generation angegeben.');
+            }
+            const genState = domStore.getGenerationState(targetId);
+            if (!genState) {
+              return errorResult(`Generation „${targetId}“ nicht gefunden.`);
+            }
+            return {
+              content: [{ type: 'text' as const, text: `Gen ${genState.generation ?? 1}: ${genState.title}` }],
+              structuredContent: {
+                generationId: genState.generationId ?? targetId,
+                generation: genState.generation ?? 1,
+                parentId: genState.parentId ?? null,
+                title: genState.title,
+                bodyHtml: genState.bodyHtml,
+                blockCount: genState.outline.length,
+                docVersion: genState.docVersion,
+              },
+            };
+          }
           case 'load_html': {
             if (!args.html) return errorResult('Parameter "html" fehlt für load_html.');
             mutation = domStore.loadHtml(args.html, args.title, null);
@@ -1027,7 +1242,13 @@ export function createCanvasServer(dataDir: string): {
             updatedAt: Date.now(),
           });
         }
-        return buildCanvasPayload(mutation, mode || att.mode, referenceFocus);
+        return buildCanvasPayload(
+          mutation,
+          mode || att.mode,
+          referenceFocus,
+          domStore.getChain(),
+          args.command === 'rebirth_document' ? { autoOpenSplit: true } : undefined,
+        );
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

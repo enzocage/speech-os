@@ -75,6 +75,11 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.match(item.text, /<aside[^>]*id="focus-ruler"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-search-toggle"[^>]*>Suchen<\/button>/);
     assert.match(item.text, /<button[^>]*id="btn-toc-toggle"[^>]*>Inhalt<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-toggle-all-collapsibles"[^>]*\bhidden\b[^>]*>▾ Alles aufklappen<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-rebirth"[^>]*>✦ Rebirth<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-split-toggle"[^>]*\bhidden\b[^>]*>◫ Splitscreen<\/button>/);
+    assert.match(item.text, /<section[^>]*id="split-ref-pane"[^>]*\bhidden\b/);
+    assert.match(item.text, /<div[^>]*id="evolution-bar"[^>]*\bhidden\b/);
     assert.match(item.text, /<nav[^>]*id="toc-sidebar"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="toc-resizer"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="search-bar"[^>]*\bhidden\b/);
@@ -123,13 +128,36 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(verAfterFocus.structuredContent.referenceFocus.seq, 1);
     assert.deepEqual(verAfterFocus.structuredContent.referenceFocus.nodeIds, ['h1-1', 'p-1']);
 
+    // Multi-group color-coded focus areas (up to 10 numbered groups)
+    const multiFocused = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'focus_nodes',
+        groups: [
+          { number: 1, label: 'Titel', nodeIds: ['h1-1'], quotes: ['Live HTML'] },
+          { number: 2, label: 'Einleitung', nodeIds: ['p-1'] },
+          { number: 5, label: 'Liste', nodeIds: ['li-1', 'li-2'] },
+        ],
+        reason: 'Mehrere Textaspekte',
+      },
+    });
+    assert.equal(multiFocused.isError, undefined);
+    assert.equal(multiFocused.structuredContent.focusOnly, true);
+    assert.equal(multiFocused.structuredContent.referenceFocus.seq, 2);
+    assert.deepEqual(multiFocused.structuredContent.referenceFocus.nodeIds, ['h1-1', 'p-1', 'li-1', 'li-2']);
+    assert.equal(multiFocused.structuredContent.referenceFocus.groups.length, 3);
+    assert.equal(multiFocused.structuredContent.referenceFocus.groups[0].index, 1);
+    assert.equal(multiFocused.structuredContent.referenceFocus.groups[0].label, 'Titel');
+    assert.equal(multiFocused.structuredContent.referenceFocus.groups[2].index, 5);
+    assert.deepEqual(multiFocused.structuredContent.referenceFocus.groups[2].nodeIds, ['li-1', 'li-2']);
+
     // Clear focus via UI command
     const clearedFocus = await client.callTool({
       name: 'app_ui_command',
       arguments: { command: 'clear_focus' },
     });
     assert.equal(clearedFocus.structuredContent.focusOnly, true);
-    assert.equal(clearedFocus.structuredContent.referenceFocus.seq, 2);
+    assert.equal(clearedFocus.structuredContent.referenceFocus.seq, 3);
     assert.deepEqual(clearedFocus.structuredContent.referenceFocus.nodeIds, []);
 
     // Replace node p-1
@@ -341,6 +369,46 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     const stagedRaw = fs.readFileSync(driveStaged.structuredContent.stagedPath, 'utf8');
     assert.ok(stagedRaw.includes('GAMMA Beta OMEGA Alphabet.'));
     assert.ok(!stagedRaw.includes('data-node-id='));
+
+    // Evolution Rebirth via canvas_action + predecessor read + splitscreen doc fetch + switch
+    const rebirthRes = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'rebirth_document',
+        title: 'Neues Konzept Gen 2',
+        reason: 'Neu kristallisiert rund um Kernerkenntnisse',
+      },
+    });
+    assert.equal(rebirthRes.isError, undefined);
+    assert.equal(rebirthRes.structuredContent.generation, 2);
+    assert.equal(rebirthRes.structuredContent.parentId, 'gen-1');
+    assert.equal(rebirthRes.structuredContent.autoOpenSplit, true);
+    assert.equal(rebirthRes.structuredContent.chain.generations.length, 2);
+    assert.ok(!rebirthRes.structuredContent.bodyHtml.includes('GAMMA Beta OMEGA'));
+
+    const predRead = await client.callTool({
+      name: 'canvas_read',
+      arguments: { mode: 'search', target: 'predecessor', query: 'GAMMA' },
+    });
+    assert.equal(predRead.isError, undefined);
+    assert.equal(predRead.structuredContent.generation, 1);
+    assert.ok(predRead.structuredContent.nodes.length >= 1);
+
+    const splitDoc = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'get_generation_doc', generationId: 'gen-1' },
+    });
+    assert.equal(splitDoc.isError, undefined);
+    assert.equal(splitDoc.structuredContent.generation, 1);
+    assert.ok(splitDoc.structuredContent.bodyHtml.includes('GAMMA Beta OMEGA'));
+
+    const switchedBack = await client.callTool({
+      name: 'canvas_action',
+      arguments: { action: 'switch_generation', generation: 1 },
+    });
+    assert.equal(switchedBack.isError, undefined);
+    assert.equal(switchedBack.structuredContent.generation, 1);
+    assert.ok(switchedBack.structuredContent.bodyHtml.includes('GAMMA Beta OMEGA'));
   } finally {
     await client.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

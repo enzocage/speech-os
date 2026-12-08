@@ -39,6 +39,9 @@
           <button id="btn-clear-focus" type="button" class="btn btn-clear-focus" hidden title="Antwort-Fokus und Hervorhebung aufheben (Esc)">Fokus ×</button>
           <button id="btn-share-chat" type="button" class="btn btn-accent" hidden title="Markierten Fokus direkt als Nachricht an die Konversation senden">In Chat teilen</button>
           <button id="btn-toc-toggle" type="button" class="btn" title="Inhaltsverzeichnis links ein-/ausblenden">Inhalt</button>
+          <button id="btn-toggle-all-collapsibles" type="button" class="btn" hidden title="Alle aufklappbaren Bereiche im Dokument auf- oder zuklappen">▾ Alles aufklappen</button>
+          <button id="btn-rebirth" type="button" class="btn btn-rebirth" title="Rebirth: Neue Evolutions-Generation von Grund auf im Dialog mit der bisherigen Version starten">✦ Rebirth</button>
+          <button id="btn-split-toggle" type="button" class="btn" hidden title="Splitscreen umschalten: Links Vorgänger-Generation, rechts aktive neue Generation">◫ Splitscreen</button>
           <button id="btn-search-toggle" type="button" class="btn" title="Stichwortsuche & Ersetzen öffnen (Strg+F / Strg+H)">Suchen</button>
           <button id="btn-load-file" type="button" class="btn" title="Lokale HTML- oder Markdown-Datei im Explorer auswählen und laden (oder per Drag & Drop ins Fenster ziehen)">Laden</button>
           <button id="btn-save-file" type="button" class="btn" title="Aktuelles HTML speichern (Strg+S; öffnet Explorer, wenn noch kein Pfad verknüpft ist)">Speichern</button>
@@ -54,7 +57,21 @@
         <span id="stat-hover" class="stat-chip">Zeiger: –</span>
         <span id="stat-sel" class="stat-chip">Markiert: –</span>
         <button id="stat-focus" type="button" class="stat-chip stat-chip-focus" hidden title="Klicken, um zur nächsten hervorgehobenen Textstelle zu springen">Fokus: –</button>
+        <div id="focus-groups-bar" class="focus-groups-bar" hidden role="group" aria-label="Fokus-Bereiche"></div>
         <span id="stat-toast" class="stat-toast"></span>
+      </div>
+      <div id="evolution-bar" class="evolution-bar" hidden role="region" aria-label="Dokument-Evolution">
+        <span class="evolution-label">Evolution:</span>
+        <div id="evolution-chain-list" class="evolution-chain-list" role="tablist" aria-label="Dokument-Generationen"></div>
+        <button id="btn-rebirth-dialog" type="button" class="btn btn-accent evolution-action-btn" hidden title="Frage-Antwort-Dialog mit Gemini Live starten, um diese Generation rund um deine Kernerkenntnisse neu aufzubauen">💬 Rebirth-Dialog starten</button>
+      </div>
+      <div id="rebirth-bar" class="search-bar rebirth-bar" hidden aria-label="Rebirth: Neue Dokument-Generation starten">
+        <div class="search-row">
+          <input id="rebirth-goal-input" type="text" class="search-input" placeholder="Optionaler Fokus / Kernerkenntnis für die neue Generation (leer = frei im Frage-Antwort-Dialog erarbeiten)" autocomplete="off" />
+          <button id="btn-rebirth-create" type="button" class="btn btn-rebirth" title="Neue Generation von Grund auf anlegen und im Splitscreen neben der bisherigen Version öffnen">✦ Neu starten (Splitscreen)</button>
+          <button id="btn-rebirth-create-dialog" type="button" class="btn btn-accent" title="Neue Generation anlegen, im Splitscreen öffnen und direkt den Frage-Antwort-Dialog starten">💬 Neu starten + Dialog</button>
+          <button id="btn-rebirth-cancel" type="button" class="btn btn-subtle" title="Abbrechen (Esc)">×</button>
+        </div>
       </div>
       <div id="search-bar" class="search-bar" hidden role="search" aria-label="Stichwortsuche und Ersetzen">
         <div class="search-row">
@@ -101,6 +118,18 @@
         <div id="toc-list" class="toc-list"></div>
       </nav>
       <div id="toc-resizer" class="toc-resizer" hidden role="separator" aria-orientation="vertical" aria-label="Breite des Inhaltsverzeichnisses anpassen" title="Ziehen zum Anpassen der Breite (Doppelklick: 20 %)"></div>
+      <section id="split-ref-pane" class="split-ref-pane" hidden aria-label="Vorgänger-Generation (Referenz)">
+        <div class="split-pane-header">
+          <span class="split-pane-badge">VORLAGE</span>
+          <select id="split-ref-select" class="split-ref-select" aria-label="Referenz-Generation wählen"></select>
+          <button id="btn-split-ref-collapse" type="button" class="btn btn-subtle split-pane-btn" hidden title="Alle Bereiche in der Vorlage auf- oder zuklappen">▾ Aufklappen</button>
+          <button id="btn-split-close" type="button" class="btn btn-icon btn-subtle" title="Splitscreen schließen">×</button>
+        </div>
+        <div id="split-ref-scroll" class="split-ref-scroll" tabindex="0">
+          <article id="split-ref-body" class="canvas-body split-ref-body"></article>
+        </div>
+      </section>
+      <div id="split-resizer" class="split-resizer" hidden role="separator" aria-orientation="vertical" aria-label="Splitscreen-Verhältnis anpassen" title="Ziehen zum Anpassen (Doppelklick: 50 / 50)"></div>
       <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
         <div id="drop-overlay" class="drop-overlay" hidden>HTML- oder Markdown-Datei hier ablegen zum Laden</div>
         <div id="column-backdrop" class="column-backdrop" aria-hidden="true" hidden></div>
@@ -129,7 +158,7 @@
           <section class="help-section">
             <h3>2. Antwort-Highlighting &amp; Scrollbar-Leiste</h3>
             <ul>
-              <li>Bei inhaltlichen Fragen zum Text hebt der Agent alle relevanten Stellen <strong>bernsteinfarben</strong> hervor und scrollt automatisch zur wichtigsten Stelle.</li>
+              <li>Bei inhaltlichen Fragen zum Text hebt der Agent bis zu <strong>10 farblich und nummerisch getrennte Fokus-Bereiche (#1–#10)</strong> hervor und scrollt automatisch zur wichtigsten Stelle.</li>
               <li>Rechts neben der Scrollbar erscheinen <strong>anklickbare Balken</strong> für alle im Dokument verstreuten Fundstellen (mit Textvorschau im Tooltip).</li>
               <li>Klick auf den <code>Fokus</code>-Chip springt weiter; <code>Fokus ×</code>, <code>Esc</code> oder ein Klick auf leere Fläche hebt die Hervorhebung auf.</li>
             </ul>

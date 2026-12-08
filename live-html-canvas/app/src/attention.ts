@@ -351,7 +351,7 @@ export class AttentionTracker {
 
   private handleClick = (event: MouseEvent): void => {
     const targetEl = event.target as Element | null;
-    if (targetEl?.closest('[data-diff-ui], [data-diff-ghost]')) return;
+    if (targetEl?.closest('[data-diff-ui], [data-diff-ghost], summary, [data-collapsible-toggle], [data-module-collapse-ui]')) return;
 
     const selText = window.getSelection()?.toString().trim() ?? '';
     if (selText.length > 0) {

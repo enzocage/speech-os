@@ -110,6 +110,7 @@ async function main() {
   });
 
   const docState = readJsonSafe(path.join(pluginDataDir, 'state.json'));
+  const chainState = readJsonSafe(path.join(pluginDataDir, 'chain.json'));
   const domOrderMap = new Map();
   if (docState && Array.isArray(docState.outline)) {
     docState.outline.forEach((item, idx) => {
@@ -150,6 +151,15 @@ async function main() {
     `v="${xmlAttrEscape(att.docVersion ?? 1)}"`,
     `view="${xmlAttrEscape(buildViewSummary(att))}"`,
   ];
+  if (chainState && Array.isArray(chainState.generations) && chainState.generations.length > 1) {
+    const activeMeta = chainState.generations.find((g) => g && g.id === chainState.activeId);
+    if (activeMeta && typeof activeMeta.generation === 'number') {
+      attrs.push(`gen="${activeMeta.generation}/${chainState.generations.length}"`);
+      if (activeMeta.parentId) {
+        attrs.push(`parent="${xmlAttrEscape(activeMeta.parentId)}"`);
+      }
+    }
+  }
   if (effectiveHover) attrs.push(`hover="${xmlAttrEscape(effectiveHover)}"`);
   if (recentTrail.length >= 2) {
     const trailStr = recentTrail

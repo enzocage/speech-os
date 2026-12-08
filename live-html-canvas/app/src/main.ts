@@ -40,12 +40,55 @@ interface TransitionDiff {
   summary: string;
 }
 
+interface ReferenceFocusGroup {
+  index: number;
+  nodeIds: string[];
+  label?: string;
+  quotes?: string[];
+}
+
 interface ReferenceFocusState {
   seq: number;
   nodeIds: string[];
   quotes?: string[];
   label?: string;
+  groups?: ReferenceFocusGroup[];
   updatedAt: number;
+}
+
+interface ResolvedFocusGroup {
+  index: number;
+  label?: string;
+  elements: HTMLElement[];
+  primaryEl: HTMLElement;
+  cursor: number;
+}
+
+interface GenerationMeta {
+  id: string;
+  generation: number;
+  parentId: string | null;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  docVersion: number;
+  blockCount: number;
+  rebirthGoal?: string;
+}
+
+interface EvolutionChainState {
+  activeId: string;
+  generations: GenerationMeta[];
+}
+
+interface GenerationDocPayload {
+  generationId: string;
+  generation: number;
+  parentId: string | null;
+  title: string;
+  bodyHtml: string;
+  blockCount: number;
+  docVersion: number;
 }
 
 interface CanvasDocumentPayload {
@@ -54,6 +97,11 @@ interface CanvasDocumentPayload {
   dialogUnavailable?: boolean;
   defaultSavePath?: string;
   docVersion: number;
+  generationId?: string;
+  generation?: number;
+  parentId?: string | null;
+  chain?: EvolutionChainState;
+  autoOpenSplit?: boolean;
   title: string;
   sourceFile?: string | null;
   driveFileId?: string | null;
@@ -138,6 +186,24 @@ const btnClearSel = document.getElementById('btn-clear-sel') as HTMLButtonElemen
 const btnClearFocus = document.getElementById('btn-clear-focus') as HTMLButtonElement;
 const btnShareChat = document.getElementById('btn-share-chat') as HTMLButtonElement;
 const btnTocToggle = document.getElementById('btn-toc-toggle') as HTMLButtonElement;
+const btnToggleAllCollapsibles = document.getElementById('btn-toggle-all-collapsibles') as HTMLButtonElement;
+const btnRebirth = document.getElementById('btn-rebirth') as HTMLButtonElement;
+const btnSplitToggle = document.getElementById('btn-split-toggle') as HTMLButtonElement;
+const evolutionBarEl = document.getElementById('evolution-bar')!;
+const evolutionChainListEl = document.getElementById('evolution-chain-list')!;
+const btnRebirthDialog = document.getElementById('btn-rebirth-dialog') as HTMLButtonElement;
+const rebirthBarEl = document.getElementById('rebirth-bar')!;
+const rebirthGoalInputEl = document.getElementById('rebirth-goal-input') as HTMLInputElement;
+const btnRebirthCreate = document.getElementById('btn-rebirth-create') as HTMLButtonElement;
+const btnRebirthCreateDialog = document.getElementById('btn-rebirth-create-dialog') as HTMLButtonElement;
+const btnRebirthCancel = document.getElementById('btn-rebirth-cancel') as HTMLButtonElement;
+const splitRefPaneEl = document.getElementById('split-ref-pane')!;
+const splitRefSelectEl = document.getElementById('split-ref-select') as HTMLSelectElement;
+const btnSplitRefCollapse = document.getElementById('btn-split-ref-collapse') as HTMLButtonElement;
+const btnSplitClose = document.getElementById('btn-split-close') as HTMLButtonElement;
+const splitRefScrollEl = document.getElementById('split-ref-scroll')!;
+const splitRefBodyEl = document.getElementById('split-ref-body')!;
+const splitResizerEl = document.getElementById('split-resizer')!;
 const btnTocClose = document.getElementById('btn-toc-close') as HTMLButtonElement;
 const canvasStageEl = document.getElementById('canvas-stage')!;
 const tocSidebarEl = document.getElementById('toc-sidebar')!;
@@ -180,6 +246,7 @@ const statView = document.getElementById('stat-view')!;
 const statHover = document.getElementById('stat-hover')!;
 const statSel = document.getElementById('stat-sel')!;
 const statFocus = document.getElementById('stat-focus') as HTMLButtonElement;
+const focusGroupsBarEl = document.getElementById('focus-groups-bar')!;
 const statToast = document.getElementById('stat-toast')!;
 const scrollEl = document.getElementById('canvas-scroll')!;
 const bodyEl = document.getElementById('canvas-body')!;
@@ -202,6 +269,8 @@ let activeReferenceFocus: ReferenceFocusState | null = null;
 let activeFocusElements: HTMLElement[] = [];
 let activePrimaryFocusEl: HTMLElement | null = null;
 let activeFocusCursor = 0;
+let activeFocusGroups: ResolvedFocusGroup[] = [];
+const focusElementMeta = new Map<HTMLElement, { primaryGroup: number; allGroups: number[]; label?: string }>();
 let currentSourceFile: string | null = null;
 let currentDriveFileId: string | null = null;
 let currentDriveFileName: string | null = null;
@@ -212,6 +281,13 @@ let searchMatchCase = false;
 let searchWholeWord = false;
 let searchMatchMarks: HTMLElement[] = [];
 let searchCurrentIndex = -1;
+let currentChain: EvolutionChainState | null = null;
+let currentGenerationId = 'gen-1';
+let currentGenerationNum = 1;
+let currentParentId: string | null = null;
+let splitViewOpen = false;
+let splitRefGenId: string | null = null;
+let splitWidthPct = 46;
 let tocWidthPct = 20;
 let activeTocHeadingId: string | null = null;
 
@@ -866,7 +942,29 @@ function getElementColumnFragments(el: HTMLElement): ColumnFragment[] {
   return Array.from(byCol.values()).sort((a, b) => a.colIndex - b.colIndex || a.top - b.top);
 }
 
+function ensureCollapsibleAncestorsExpanded(target: HTMLElement): void {
+  let cursor: HTMLElement | null = target;
+  let changed = false;
+  while (cursor && cursor !== bodyEl) {
+    if (cursor.tagName === 'DETAILS' && !cursor.hasAttribute('open')) {
+      cursor.setAttribute('open', '');
+      changed = true;
+    }
+    if (cursor.hasAttribute('data-collapsible') && cursor.getAttribute('data-open') !== 'true') {
+      cursor.setAttribute('data-open', 'true');
+      const toggle = cursor.querySelector(':scope > [data-collapsible-toggle]');
+      toggle?.setAttribute('aria-expanded', 'true');
+      changed = true;
+    }
+    cursor = cursor.parentElement;
+  }
+  if (changed) {
+    syncAllCollapsibleToggleButtons();
+  }
+}
+
 function scrollTargetIntoView(target: HTMLElement, align: 'start' | 'center' = 'center'): void {
+  ensureCollapsibleAncestorsExpanded(target);
   if (effectiveColumns > 1) {
     const frags = getElementColumnFragments(target);
     if (frags.length === 0) return;
@@ -1108,6 +1206,10 @@ function renderFocusRuler(): void {
         const tick = document.createElement('button');
         tick.type = 'button';
         tick.className = hasSearchMatches ? 'focus-ruler-tick is-search' : 'focus-ruler-tick';
+        const groupMeta = !hasSearchMatches ? focusElementMeta.get(el) : undefined;
+        if (groupMeta) {
+          tick.setAttribute('data-ref-group', String(groupMeta.primaryGroup));
+        }
         if (isPrimary) {
           tick.classList.add('is-primary');
         }
@@ -1117,11 +1219,14 @@ function renderFocusRuler(): void {
         tick.style.height = `${heightPct.toFixed(2)}%`;
 
         const colLabel = `Sp. ${frag.colIndex + 1}`;
+        const groupPrefix = groupMeta
+          ? `#${groupMeta.allGroups.join(', #')}${groupMeta.label ? ` (${groupMeta.label})` : ''} · `
+          : '';
         tick.title = hasSearchMatches
           ? `${colLabel} · Treffer ${idx + 1}/${targets.length}${nodeId ? ` (${nodeId})` : ''}: ${preview}`
           : preview
-            ? `${colLabel} · ${nodeId}: ${preview}`
-            : `${colLabel} · ${nodeId}`;
+            ? `${groupPrefix}${colLabel} · ${nodeId}: ${preview}`
+            : `${groupPrefix}${colLabel} · ${nodeId}`;
         tick.setAttribute(
           'aria-label',
           hasSearchMatches
@@ -1171,6 +1276,10 @@ function renderFocusRuler(): void {
     const tick = document.createElement('button');
     tick.type = 'button';
     tick.className = hasSearchMatches ? 'focus-ruler-tick is-search' : 'focus-ruler-tick';
+    const groupMeta = !hasSearchMatches ? focusElementMeta.get(el) : undefined;
+    if (groupMeta) {
+      tick.setAttribute('data-ref-group', String(groupMeta.primaryGroup));
+    }
     const isPrimary = hasSearchMatches
       ? idx === searchCurrentIndex
       : el === activePrimaryFocusEl;
@@ -1182,11 +1291,14 @@ function renderFocusRuler(): void {
 
     const nodeId = el.getAttribute('data-node-id') ?? el.closest('[data-node-id]')?.getAttribute('data-node-id') ?? '';
     const preview = (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    const groupPrefix = groupMeta
+      ? `#${groupMeta.allGroups.join(', #')}${groupMeta.label ? ` (${groupMeta.label})` : ''} · `
+      : '';
     tick.title = hasSearchMatches
       ? `Treffer ${idx + 1}/${targets.length}${nodeId ? ` (${nodeId})` : ''}: ${preview}`
       : preview
-        ? `${nodeId}: ${preview}`
-        : nodeId;
+        ? `${groupPrefix}${nodeId}: ${preview}`
+        : `${groupPrefix}${nodeId}`;
     tick.setAttribute('aria-label', hasSearchMatches ? `Springe zu Treffer ${idx + 1}` : `Springe zu ${nodeId}`);
 
     tick.addEventListener('click', (event) => {
@@ -1406,12 +1518,59 @@ async function executeSearchReplace(replaceAll: boolean): Promise<void> {
 function syncReferenceFocusUi(): void {
   const hasFocus = activeFocusElements.length > 0;
   btnClearFocus.hidden = !hasFocus;
-  statFocus.hidden = !hasFocus;
+  focusGroupsBarEl.innerHTML = '';
+
   if (!hasFocus) {
+    statFocus.hidden = true;
+    focusGroupsBarEl.hidden = true;
     renderFocusRuler();
     return;
   }
 
+  if (activeFocusGroups.length > 0) {
+    statFocus.hidden = true;
+    focusGroupsBarEl.hidden = false;
+    for (const group of activeFocusGroups) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'focus-group-chip';
+      chip.setAttribute('data-ref-group', String(group.index));
+      const nodeList = group.elements
+        .map((el) => el.getAttribute('data-node-id'))
+        .filter(Boolean)
+        .join(', ');
+      chip.title = `#${group.index}${group.label ? ` ${group.label}` : ''} (${nodeList}) — Klicken zum Springen`;
+
+      const numSpan = document.createElement('span');
+      numSpan.className = 'focus-group-num';
+      numSpan.textContent = String(group.index);
+      chip.appendChild(numSpan);
+
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'focus-group-label';
+      labelSpan.textContent = group.label || nodeList || `Bereich ${group.index}`;
+      chip.appendChild(labelSpan);
+
+      chip.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (group.elements.length === 0) return;
+        const target = group.elements[group.cursor % group.elements.length];
+        group.cursor = (group.cursor + 1) % group.elements.length;
+        scrollFocusedElementsIntoView(group.elements, target);
+        target.classList.remove('is-ref-animate');
+        void target.offsetWidth;
+        target.classList.add('is-ref-animate');
+        window.setTimeout(() => target.classList.remove('is-ref-animate'), 1500);
+      });
+
+      focusGroupsBarEl.appendChild(chip);
+    }
+    renderFocusRuler();
+    return;
+  }
+
+  focusGroupsBarEl.hidden = true;
+  statFocus.hidden = false;
   const ids = activeFocusElements
     .map((el) => el.getAttribute('data-node-id'))
     .filter((id): id is string => Boolean(id));
@@ -1428,10 +1587,13 @@ function clearReferenceFocusVisuals(): void {
   bodyEl.querySelectorAll<HTMLElement>('.is-ref-focused').forEach((el) => {
     el.classList.remove('is-ref-focused', 'is-ref-primary', 'is-ref-animate');
     el.removeAttribute('data-ref-badge');
+    el.removeAttribute('data-ref-group');
   });
   activeFocusElements = [];
   activePrimaryFocusEl = null;
   activeFocusCursor = 0;
+  activeFocusGroups = [];
+  focusElementMeta.clear();
   syncReferenceFocusUi();
 }
 
@@ -1446,13 +1608,124 @@ function applyReferenceFocus(
   activeReferenceFocus = focus;
   clearReferenceFocusVisuals();
 
-  if (!focus.nodeIds || focus.nodeIds.length === 0) {
+  const hasGroups = Array.isArray(focus.groups) && focus.groups.length > 0;
+  if (!hasGroups && (!focus.nodeIds || focus.nodeIds.length === 0)) {
     return;
   }
 
-  // Resolve matching elements in DOM order so the scrollbar ruler & cycling stay top-to-bottom.
+  const allDomNodes = Array.from(bodyEl.querySelectorAll<HTMLElement>('[data-node-id]'));
+  const elById = new Map<string, HTMLElement>();
+  for (const el of allDomNodes) {
+    const id = el.getAttribute('data-node-id');
+    if (id) elById.set(id, el);
+  }
+
+  if (hasGroups && focus.groups) {
+    const resolvedGroups: ResolvedFocusGroup[] = [];
+    const matchedSet = new Set<HTMLElement>();
+
+    for (const g of focus.groups.slice(0, 10)) {
+      const groupEls: HTMLElement[] = [];
+      const groupElSet = new Set<HTMLElement>();
+      for (const id of g.nodeIds) {
+        const el = elById.get(id);
+        if (el && !groupElSet.has(el)) {
+          groupElSet.add(el);
+          groupEls.push(el);
+          matchedSet.add(el);
+        }
+      }
+      if (groupEls.length === 0) continue;
+
+      const primaryEl = groupEls[0];
+      resolvedGroups.push({
+        index: g.index,
+        label: g.label,
+        elements: groupEls,
+        primaryEl,
+        cursor: 0,
+      });
+
+      for (const el of groupEls) {
+        const existing = focusElementMeta.get(el);
+        if (existing) {
+          if (!existing.allGroups.includes(g.index)) {
+            existing.allGroups.push(g.index);
+          }
+        } else {
+          focusElementMeta.set(el, {
+            primaryGroup: g.index,
+            allGroups: [g.index],
+            label: g.label,
+          });
+        }
+      }
+    }
+
+    if (resolvedGroups.length === 0) {
+      syncReferenceFocusUi();
+      return;
+    }
+
+    const matched = allDomNodes.filter((el) => matchedSet.has(el));
+    const firstGroup = resolvedGroups[0];
+    activeFocusGroups = resolvedGroups;
+    activeFocusElements = matched;
+    activePrimaryFocusEl = firstGroup.primaryEl;
+    activeFocusCursor = Math.max(0, matched.indexOf(firstGroup.primaryEl));
+
+    const primaryElSet = new Set(resolvedGroups.map((g) => g.primaryEl));
+    for (const el of matched) {
+      const meta = focusElementMeta.get(el);
+      if (!meta) continue;
+      el.classList.add('is-ref-focused');
+      el.setAttribute('data-ref-group', String(meta.primaryGroup));
+      const numPrefix = meta.allGroups.map((n) => `#${n}`).join(' · ');
+      const isGroupPrimary = primaryElSet.has(el);
+      if (isGroupPrimary) {
+        el.classList.add('is-ref-primary');
+        const shortLabel = meta.label && meta.label.length <= 36 ? ` ${meta.label}` : '';
+        el.setAttribute('data-ref-badge', `${numPrefix}${shortLabel}`);
+      } else {
+        el.setAttribute('data-ref-badge', numPrefix);
+      }
+      if (shouldScroll) {
+        void el.offsetWidth;
+        el.classList.add('is-ref-animate');
+        window.setTimeout(() => el.classList.remove('is-ref-animate'), 1500);
+      }
+    }
+
+    // Apply per-group quotes and global quotes.
+    for (const g of focus.groups.slice(0, 10)) {
+      if (!g.quotes || g.quotes.length === 0) continue;
+      for (const id of g.nodeIds) {
+        const el = elById.get(id);
+        if (el) highlightQuotesInElement(el, g.quotes);
+      }
+    }
+    if (focus.quotes && focus.quotes.length > 0) {
+      for (const el of matched) {
+        highlightQuotesInElement(el, focus.quotes);
+      }
+    }
+
+    syncReferenceFocusUi();
+
+    if (shouldScroll) {
+      scrollFocusedElementsIntoView(firstGroup.elements, firstGroup.primaryEl);
+      setToast(
+        focus.label
+          ? `Fokus (${resolvedGroups.length} Bereiche): ${focus.label}`
+          : `${resolvedGroups.length} Fokus-Bereiche hervorgehoben.`,
+      );
+    }
+    return;
+  }
+
+  // Classic single-group focus (backwards-compatible).
   const idSet = new Set(focus.nodeIds);
-  const matched = Array.from(bodyEl.querySelectorAll<HTMLElement>('[data-node-id]')).filter((el) => {
+  const matched = allDomNodes.filter((el) => {
     const id = el.getAttribute('data-node-id');
     return Boolean(id && idSet.has(id));
   });
@@ -1462,7 +1735,6 @@ function applyReferenceFocus(
     return;
   }
 
-  // The first nodeId supplied by the agent is treated as the primary (most important) anchor.
   const primaryId = focus.nodeIds[0];
   const primaryEl =
     matched.find((el) => el.getAttribute('data-node-id') === primaryId) ?? matched[0];
@@ -1689,9 +1961,21 @@ function applyDocumentPayload(
     localFileShellHtml = null;
   }
 
+  if (payload.chain) {
+    currentChain = payload.chain;
+    currentGenerationId = payload.generationId ?? payload.chain.activeId;
+    const activeMeta = payload.chain.generations.find((g) => g.id === currentGenerationId);
+    currentGenerationNum = payload.generation ?? activeMeta?.generation ?? 1;
+    currentParentId = payload.parentId !== undefined ? payload.parentId : (activeMeta?.parentId ?? null);
+    renderEvolutionBar();
+  }
+
   titleEl.textContent = payload.title || 'Live HTML Canvas';
   updateFileStatusUi();
-  revEl.textContent = `Rev. ${payload.docVersion}`;
+  revEl.textContent =
+    currentChain && currentChain.generations.length > 1
+      ? `Gen ${currentGenerationNum} · Rev. ${payload.docVersion}`
+      : `Rev. ${payload.docVersion}`;
   btnUndo.disabled = !payload.canUndo;
   btnRedo.disabled = !payload.canRedo;
   btnRestoreVersion.hidden = !payload.canRedo;
@@ -1711,9 +1995,27 @@ function applyDocumentPayload(
 
   if (typeof payload.bodyHtml === 'string') {
     bodyEl.innerHTML = payload.bodyHtml;
+    enhanceModuleCollapsibles();
     scrollEl.scrollTop = prevScrollTop;
     renderToc();
     applyColumnLayout({ save: false });
+  }
+
+  if (payload.autoOpenSplit && currentParentId) {
+    void openSplitView(currentParentId);
+  } else if (splitViewOpen) {
+    // Refresh left reference pane if the selected reference generation changed or matches active.
+    const desiredRef =
+      splitRefGenId && splitRefGenId !== currentGenerationId
+        ? splitRefGenId
+        : currentParentId ||
+          currentChain?.generations.find((g) => g.id !== currentGenerationId)?.id ||
+          null;
+    if (desiredRef) {
+      void loadSplitReferenceGeneration(desiredRef);
+    } else {
+      closeSplitView();
+    }
   }
 
   latestDiff = isInitialLoad ? null : (payload.diff ?? null);
@@ -2520,7 +2822,7 @@ scrollEl.addEventListener('click', (event) => {
   if (selText.length > 0) return;
 
   const targetEl = event.target as Element | null;
-  if (targetEl?.closest('.col-resizer-handle')) return;
+  if (targetEl?.closest('.col-resizer-handle, summary, [data-collapsible-toggle], [data-module-collapse-ui]')) return;
   const insideNode = targetEl?.closest('[data-node-id]');
   const insideDiff = targetEl?.closest('[data-diff-ui], [data-diff-ghost]');
   if (!insideNode || insideDiff) {
@@ -2531,6 +2833,153 @@ scrollEl.addEventListener('click', (event) => {
     }
   }
 });
+
+function getCollapsibleElements(root: ParentNode = bodyEl): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('details, [data-collapsible]'));
+}
+
+function isCollapsibleOpen(el: HTMLElement): boolean {
+  return el.tagName === 'DETAILS'
+    ? el.hasAttribute('open')
+    : el.getAttribute('data-open') === 'true';
+}
+
+function setCollapsibleOpen(el: HTMLElement, open: boolean): void {
+  if (el.tagName === 'DETAILS') {
+    if (open) el.setAttribute('open', '');
+    else el.removeAttribute('open');
+  } else {
+    if (open) el.setAttribute('data-open', 'true');
+    else el.removeAttribute('data-open');
+    const toggle = el.querySelector(':scope > [data-collapsible-toggle]');
+    toggle?.setAttribute('aria-expanded', String(open));
+  }
+}
+
+function syncAllCollapsibleToggleButtons(): void {
+  const allItems = getCollapsibleElements(bodyEl);
+  if (allItems.length === 0) {
+    btnToggleAllCollapsibles.hidden = true;
+  } else {
+    btnToggleAllCollapsibles.hidden = false;
+    const allOpen = allItems.every(isCollapsibleOpen);
+    btnToggleAllCollapsibles.textContent = allOpen ? '▴ Alles zuklappen' : '▾ Alles aufklappen';
+    btnToggleAllCollapsibles.classList.toggle('btn-accent', allOpen);
+    btnToggleAllCollapsibles.setAttribute('aria-pressed', String(allOpen));
+  }
+
+  bodyEl.querySelectorAll<HTMLButtonElement>('button[data-module-collapse-ui="true"]').forEach((btn) => {
+    const moduleEl = btn.parentElement;
+    if (!moduleEl) return;
+    const items = getCollapsibleElements(moduleEl);
+    if (items.length === 0) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    const modAllOpen = items.every(isCollapsibleOpen);
+    btn.textContent = modAllOpen ? '▴ Alles zuklappen' : '▾ Alles aufklappen';
+    btn.setAttribute('aria-expanded', String(modAllOpen));
+    btn.classList.toggle('is-all-open', modAllOpen);
+  });
+}
+
+function enhanceModuleCollapsibles(): void {
+  bodyEl.querySelectorAll('button[data-module-collapse-ui="true"]').forEach((btn) => btn.remove());
+  const modules = Array.from(bodyEl.querySelectorAll<HTMLElement>('.topic-module, section'));
+  const seen = new Set<HTMLElement>();
+  for (const mod of modules) {
+    if (seen.has(mod)) continue;
+    seen.add(mod);
+    const items = getCollapsibleElements(mod);
+    if (items.length === 0) continue;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'module-collapse-toggle';
+    btn.setAttribute('data-module-collapse-ui', 'true');
+    btn.title = 'Alle aufklappbaren Bereiche in diesem Modul auf- oder zuklappen';
+    btn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const currentItems = getCollapsibleElements(mod);
+      if (currentItems.length === 0) return;
+      const shouldOpen = !currentItems.every(isCollapsibleOpen);
+      for (const item of currentItems) {
+        setCollapsibleOpen(item, shouldOpen);
+      }
+      syncAllCollapsibleToggleButtons();
+      window.requestAnimationFrame(() => {
+        renderColumnHandles();
+        renderFocusRuler();
+      });
+    });
+    mod.prepend(btn);
+  }
+  syncAllCollapsibleToggleButtons();
+}
+
+btnToggleAllCollapsibles.addEventListener('click', () => {
+  const allItems = getCollapsibleElements(bodyEl);
+  if (allItems.length === 0) return;
+  const shouldOpen = !allItems.every(isCollapsibleOpen);
+  for (const item of allItems) {
+    setCollapsibleOpen(item, shouldOpen);
+  }
+  syncAllCollapsibleToggleButtons();
+  setToast(
+    shouldOpen
+      ? `Alle ${allItems.length} Bereiche aufgeklappt.`
+      : `Alle ${allItems.length} Bereiche zugeklappt.`,
+  );
+  window.requestAnimationFrame(() => {
+    renderColumnHandles();
+    renderFocusRuler();
+  });
+});
+
+function toggleCollapsibleContainer(toggleEl: Element): void {
+  const container = toggleEl.closest<HTMLElement>('[data-collapsible]');
+  if (!container) return;
+  const nextOpen = !isCollapsibleOpen(container);
+  setCollapsibleOpen(container, nextOpen);
+  syncAllCollapsibleToggleButtons();
+  window.requestAnimationFrame(() => {
+    renderColumnHandles();
+    renderFocusRuler();
+  });
+}
+
+bodyEl.addEventListener('click', (event) => {
+  const targetEl = event.target as Element | null;
+  const toggleEl = targetEl?.closest('[data-collapsible-toggle]');
+  if (!toggleEl) return;
+  event.preventDefault();
+  toggleCollapsibleContainer(toggleEl);
+});
+
+bodyEl.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  const targetEl = event.target as Element | null;
+  const toggleEl = targetEl?.closest('[data-collapsible-toggle]');
+  if (!toggleEl) return;
+  event.preventDefault();
+  toggleCollapsibleContainer(toggleEl);
+});
+
+bodyEl.addEventListener(
+  'toggle',
+  (event) => {
+    if ((event.target as Element | null)?.tagName === 'DETAILS') {
+      syncAllCollapsibleToggleButtons();
+      window.requestAnimationFrame(() => {
+        renderColumnHandles();
+        renderFocusRuler();
+      });
+    }
+  },
+  true,
+);
 
 btnShareChat.addEventListener('click', async () => {
   if (!tracker || !app.getHostCapabilities()?.message) return;
@@ -2547,6 +2996,319 @@ btnShareChat.addEventListener('click', async () => {
       },
     ],
   });
+});
+
+function renderEvolutionBar(): void {
+  const gens = currentChain?.generations ?? [];
+  const hasChain = gens.length > 1;
+  evolutionBarEl.hidden = !hasChain;
+  btnSplitToggle.hidden = !hasChain;
+  btnSplitToggle.classList.toggle('btn-accent', splitViewOpen);
+
+  const canMessage = Boolean(app.getHostCapabilities()?.message);
+  btnRebirthDialog.hidden = !hasChain || !currentParentId || !canMessage;
+
+  evolutionChainListEl.innerHTML = '';
+  gens.forEach((g, idx) => {
+    if (idx > 0) {
+      const arrow = document.createElement('span');
+      arrow.className = 'evolution-arrow';
+      arrow.textContent = '→';
+      arrow.setAttribute('aria-hidden', 'true');
+      evolutionChainListEl.appendChild(arrow);
+    }
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'gen-pill';
+    pill.setAttribute('role', 'tab');
+    const isActive = g.id === currentGenerationId;
+    pill.setAttribute('aria-selected', String(isActive));
+    if (isActive) pill.classList.add('is-active');
+    if (splitViewOpen && splitRefGenId === g.id) pill.classList.add('is-ref-pane');
+    const shortTitle = g.title.length > 26 ? `${g.title.slice(0, 24)}…` : g.title;
+    pill.textContent = isActive ? `Gen ${g.generation} · aktiv` : `Gen ${g.generation}`;
+    pill.title = `Gen ${g.generation}: ${g.title} (${g.blockCount} Blöcke)${isActive ? ' — aktiv' : ' — klicken zum Wechseln'}`;
+    pill.dataset.genTitle = shortTitle;
+    pill.addEventListener('click', () => {
+      if (isActive) return;
+      void switchGenerationFromUi(g.id);
+    });
+    evolutionChainListEl.appendChild(pill);
+  });
+
+  // Keep splitscreen reference dropdown synchronized.
+  splitRefSelectEl.innerHTML = '';
+  for (const g of gens) {
+    const opt = document.createElement('option');
+    opt.value = g.id;
+    opt.textContent = `Gen ${g.generation}: ${g.title}`;
+    if (g.id === splitRefGenId) {
+      opt.selected = true;
+    }
+    splitRefSelectEl.appendChild(opt);
+  }
+}
+
+function syncSplitRefCollapseButton(): void {
+  const items = getCollapsibleElements(splitRefBodyEl);
+  if (items.length === 0) {
+    btnSplitRefCollapse.hidden = true;
+    return;
+  }
+  btnSplitRefCollapse.hidden = false;
+  const allOpen = items.every(isCollapsibleOpen);
+  btnSplitRefCollapse.textContent = allOpen ? '▴ Zuklappen' : '▾ Aufklappen';
+}
+
+function applySplitWidth(pct: number): void {
+  splitWidthPct = Math.max(24, Math.min(72, pct));
+  splitRefPaneEl.style.flexBasis = `${splitWidthPct.toFixed(2)}%`;
+}
+
+async function loadSplitReferenceGeneration(genId: string): Promise<void> {
+  const res = await app.callServerTool({
+    name: 'app_ui_command',
+    arguments: { command: 'get_generation_doc', generationId: genId },
+  });
+  if (res.isError) {
+    setToast('Vorlage konnte für Splitscreen nicht geladen werden.');
+    return;
+  }
+  const doc = res.structuredContent as GenerationDocPayload | undefined;
+  if (!doc) return;
+  splitRefGenId = doc.generationId;
+  splitRefBodyEl.innerHTML = doc.bodyHtml;
+  splitRefScrollEl.scrollTop = 0;
+  splitRefSelectEl.value = doc.generationId;
+  syncSplitRefCollapseButton();
+  renderEvolutionBar();
+}
+
+async function openSplitView(preferredGenId?: string | null): Promise<void> {
+  const gens = currentChain?.generations ?? [];
+  if (gens.length < 2) {
+    setToast('Splitscreen benötigt mindestens zwei Generationen (starte zuerst ✦ Rebirth).');
+    return;
+  }
+  const targetRef =
+    preferredGenId ||
+    currentParentId ||
+    gens.slice().reverse().find((g) => g.id !== currentGenerationId)?.id ||
+    gens[0].id;
+
+  splitViewOpen = true;
+  splitRefPaneEl.hidden = false;
+  splitResizerEl.hidden = false;
+  applySplitWidth(splitWidthPct);
+  btnSplitToggle.classList.add('btn-accent');
+  await loadSplitReferenceGeneration(targetRef);
+  window.requestAnimationFrame(() => {
+    applyColumnLayout({ save: false });
+    renderFocusRuler();
+  });
+}
+
+function closeSplitView(): void {
+  splitViewOpen = false;
+  splitRefPaneEl.hidden = true;
+  splitResizerEl.hidden = true;
+  btnSplitToggle.classList.remove('btn-accent');
+  renderEvolutionBar();
+  window.requestAnimationFrame(() => {
+    applyColumnLayout({ save: false });
+    renderFocusRuler();
+  });
+}
+
+async function switchGenerationFromUi(genId: string): Promise<void> {
+  playCue('start');
+  setToast('Wechsle Generation…');
+  const res = await app.callServerTool({
+    name: 'app_ui_command',
+    arguments: { command: 'switch_generation', generationId: genId },
+  });
+  if (res.isError) {
+    setToast('Generation konnte nicht gewechselt werden.');
+    return;
+  }
+  const payload = res.structuredContent as CanvasDocumentPayload | undefined;
+  if (payload) {
+    playCue('done');
+    applyDocumentPayload(payload);
+  }
+}
+
+function openRebirthBar(): void {
+  rebirthBarEl.hidden = false;
+  btnRebirth.classList.add('btn-accent');
+  rebirthGoalInputEl.value = '';
+  btnRebirthCreateDialog.hidden = !app.getHostCapabilities()?.message;
+  rebirthGoalInputEl.focus();
+}
+
+function closeRebirthBar(): void {
+  rebirthBarEl.hidden = true;
+  btnRebirth.classList.remove('btn-accent');
+}
+
+async function triggerRebirthDialogInChat(goal?: string): Promise<void> {
+  if (!app.getHostCapabilities()?.message) {
+    setToast('Rebirth-Dialog erfordert den Antigravity-Chat.');
+    return;
+  }
+  const parentMeta = currentChain?.generations.find((g) => g.id === currentParentId);
+  const parentLabel = parentMeta ? `Gen ${parentMeta.generation} („${parentMeta.title}“)` : 'der Vorgänger-Version';
+  const goalHint = goal?.trim() ? ` Mein erster Fokus: „${goal.trim()}“.` : '';
+  const promptText = `Ich habe gerade ein Rebirth gestartet: Links liegt ${parentLabel} als Vorlage und rechts bauen wir Gen ${currentGenerationNum} komplett neu von Grund auf im Frage-Antwort-Dialog auf.${goalHint} Kopiere nichts blind herüber — stelle mir jetzt zuerst 1–2 gezielte Fragen zu meinen eigenen Kernerkenntnissen aus ${parentLabel}, damit wir Gen ${currentGenerationNum} sauber um das Wesentliche herum neu kristallisieren können.`;
+  playCue('step');
+  setToast('Rebirth-Dialog an Gemini Live gesendet…');
+  await app.sendMessage({
+    role: 'user',
+    content: [{ type: 'text', text: promptText }],
+  });
+}
+
+async function executeRebirthFromUi(startDialog: boolean): Promise<void> {
+  const goal = rebirthGoalInputEl.value.trim();
+  playCue('start');
+  setToast('Erstelle neue Generation (Rebirth)…');
+  const res = await app.callServerTool({
+    name: 'app_ui_command',
+    arguments: goal
+      ? { command: 'rebirth_document', goal }
+      : { command: 'rebirth_document' },
+  });
+  if (res.isError) {
+    setToast('Rebirth konnte nicht gestartet werden.');
+    return;
+  }
+  closeRebirthBar();
+  const payload = res.structuredContent as CanvasDocumentPayload | undefined;
+  if (payload) {
+    playCue('done');
+    applyDocumentPayload({ ...payload, autoOpenSplit: true });
+    if (startDialog) {
+      await triggerRebirthDialogInChat(goal);
+    }
+  }
+}
+
+btnRebirth.addEventListener('click', () => {
+  if (rebirthBarEl.hidden) {
+    openRebirthBar();
+  } else {
+    closeRebirthBar();
+  }
+});
+
+btnRebirthCancel.addEventListener('click', () => {
+  closeRebirthBar();
+});
+
+btnRebirthCreate.addEventListener('click', () => {
+  void executeRebirthFromUi(false);
+});
+
+btnRebirthCreateDialog.addEventListener('click', () => {
+  void executeRebirthFromUi(true);
+});
+
+btnRebirthDialog.addEventListener('click', () => {
+  void triggerRebirthDialogInChat();
+});
+
+rebirthGoalInputEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    void executeRebirthFromUi(Boolean(app.getHostCapabilities()?.message));
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    closeRebirthBar();
+  }
+});
+
+btnSplitToggle.addEventListener('click', () => {
+  if (splitViewOpen) {
+    closeSplitView();
+  } else {
+    void openSplitView();
+  }
+});
+
+btnSplitClose.addEventListener('click', () => {
+  closeSplitView();
+});
+
+splitRefSelectEl.addEventListener('change', () => {
+  if (splitRefSelectEl.value) {
+    void loadSplitReferenceGeneration(splitRefSelectEl.value);
+  }
+});
+
+btnSplitRefCollapse.addEventListener('click', () => {
+  const items = getCollapsibleElements(splitRefBodyEl);
+  if (items.length === 0) return;
+  const shouldOpen = !items.every(isCollapsibleOpen);
+  for (const item of items) {
+    setCollapsibleOpen(item, shouldOpen);
+  }
+  syncSplitRefCollapseButton();
+});
+
+splitRefBodyEl.addEventListener('click', (event) => {
+  const targetEl = event.target as Element | null;
+  const toggleEl = targetEl?.closest('[data-collapsible-toggle]');
+  if (!toggleEl) return;
+  event.preventDefault();
+  const container = toggleEl.closest<HTMLElement>('[data-collapsible]');
+  if (!container) return;
+  setCollapsibleOpen(container, !isCollapsibleOpen(container));
+  syncSplitRefCollapseButton();
+});
+
+splitRefBodyEl.addEventListener(
+  'toggle',
+  (event) => {
+    if ((event.target as Element | null)?.tagName === 'DETAILS') {
+      syncSplitRefCollapseButton();
+    }
+  },
+  true,
+);
+
+splitResizerEl.addEventListener('dblclick', () => {
+  applySplitWidth(46);
+  applyColumnLayout({ save: false });
+});
+
+splitResizerEl.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  splitResizerEl.classList.add('is-dragging');
+  splitResizerEl.setPointerCapture(event.pointerId);
+
+  const onMove = (moveEvent: PointerEvent) => {
+    const stageRect = canvasStageEl.getBoundingClientRect();
+    const tocOffset = tocSidebarEl.hidden ? 0 : tocSidebarEl.getBoundingClientRect().width;
+    const availW = Math.max(240, stageRect.width - tocOffset);
+    const rawPct = ((moveEvent.clientX - stageRect.left - tocOffset) / availW) * 100;
+    applySplitWidth(rawPct);
+  };
+
+  const onUp = (upEvent: PointerEvent) => {
+    splitResizerEl.classList.remove('is-dragging');
+    if (splitResizerEl.hasPointerCapture(upEvent.pointerId)) {
+      splitResizerEl.releasePointerCapture(upEvent.pointerId);
+    }
+    splitResizerEl.removeEventListener('pointermove', onMove);
+    splitResizerEl.removeEventListener('pointerup', onUp);
+    splitResizerEl.removeEventListener('pointercancel', onUp);
+    applyColumnLayout({ save: false });
+  };
+
+  splitResizerEl.addEventListener('pointermove', onMove);
+  splitResizerEl.addEventListener('pointerup', onUp);
+  splitResizerEl.addEventListener('pointercancel', onUp);
 });
 
 // Smooth mouse-wheel horizontal scrolling across viewport-height columns in multi-column mode.
@@ -2619,6 +3381,10 @@ window.addEventListener('keydown', (event) => {
     }
     if (!helpOverlayEl.hidden) {
       setHelpOpen(false);
+      return;
+    }
+    if (!rebirthBarEl.hidden) {
+      closeRebirthBar();
       return;
     }
     if (!driveBarEl.hidden) {

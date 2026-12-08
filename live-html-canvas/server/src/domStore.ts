@@ -64,8 +64,28 @@ export interface TransitionDiff {
   summary: string;
 }
 
+export interface GenerationMeta {
+  id: string;
+  generation: number;
+  parentId: string | null;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  docVersion: number;
+  blockCount: number;
+  rebirthGoal?: string;
+}
+
+export interface EvolutionChainState {
+  activeId: string;
+  generations: GenerationMeta[];
+}
+
 export interface PersistedDocState {
   docVersion: number;
+  generationId?: string;
+  generation?: number;
+  parentId?: string | null;
   title: string;
   sourceFile: string | null;
   driveFileId?: string | null;
@@ -123,20 +143,20 @@ const ALLOWED_TAGS = new Set([
   'ul', 'ol', 'li', 'dl', 'dt', 'dd',
   'blockquote', 'pre', 'code', 'kbd', 'samp',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
-  'figure', 'figcaption', 'hr', 'br',
+  'figure', 'figcaption', 'hr', 'br', 'details', 'summary',
   'strong', 'em', 'b', 'i', 'u', 's', 'mark', 'small', 'sub', 'sup', 'span', 'del', 'ins', 'abbr', 'time',
   'a', 'img',
 ]);
 
 const PRIMARY_ADDRESSABLE_TAGS = new Set([
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
-  'p', 'ul', 'ol', 'li', 'blockquote', 'pre', 'table', 'figure', 'hr',
+  'p', 'ul', 'ol', 'li', 'blockquote', 'pre', 'table', 'figure', 'hr', 'details',
 ]);
 
 const CONTAINER_FALLBACK_TAGS = new Set(['div', 'section', 'article', 'aside']);
 
 const ALLOWED_ATTRS = new Set([
-  'id', 'class', 'title', 'lang', 'dir', 'role',
+  'id', 'class', 'title', 'lang', 'dir', 'role', 'open',
   'href', 'src', 'alt', 'colspan', 'rowspan', 'scope', 'start', 'type',
   'data-node-id', 'data-block',
 ]);
@@ -687,25 +707,152 @@ function writeJsonAtomic(filePath: string, data: unknown): void {
 export class DomStore {
   private readonly statePath: string;
   private readonly historyPath: string;
+  private readonly chainPath: string;
+  private readonly generationsDir: string;
   private state: PersistedDocState;
   private history: PersistedHistory;
+  private chain: EvolutionChainState;
   private lastStateMtimeMs = 0;
 
   constructor(private readonly dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
     this.statePath = path.join(dataDir, 'state.json');
     this.historyPath = path.join(dataDir, 'history.json');
+    this.chainPath = path.join(dataDir, 'chain.json');
+    this.generationsDir = path.join(dataDir, 'generations');
 
     const loaded = this.tryLoadFromDisk();
     if (loaded) {
       this.state = loaded.state;
       this.history = loaded.history;
       this.lastStateMtimeMs = loaded.mtimeMs;
+      this.chain = this.tryLoadChainFromDisk() ?? this.initDefaultChain();
+      this.applyActiveChainMetaToState();
+      if (!fs.existsSync(this.chainPath)) {
+        this.persistGenerationSnapshot(this.chain.activeId, this.state, this.history);
+        writeJsonAtomic(this.chainPath, this.chain);
+      }
     } else {
       this.history = { undoStack: [], redoStack: [] };
       this.state = this.buildNormalizedState(DEMO_BODY_HTML, DEMO_TITLE, null, 1);
+      this.chain = this.initDefaultChain();
+      this.applyActiveChainMetaToState();
       this.persist(null);
     }
+  }
+
+  private initDefaultChain(): EvolutionChainState {
+    const now = Date.now();
+    return {
+      activeId: 'gen-1',
+      generations: [
+        {
+          id: 'gen-1',
+          generation: 1,
+          parentId: null,
+          title: this.state.title,
+          createdAt: now,
+          updatedAt: now,
+          docVersion: this.state.docVersion,
+          blockCount: this.state.outline.length,
+        },
+      ],
+    };
+  }
+
+  private tryLoadChainFromDisk(): EvolutionChainState | null {
+    try {
+      if (!fs.existsSync(this.chainPath)) return null;
+      const raw = JSON.parse(fs.readFileSync(this.chainPath, 'utf8')) as Partial<EvolutionChainState>;
+      if (!raw || typeof raw.activeId !== 'string' || !Array.isArray(raw.generations) || raw.generations.length === 0) {
+        return null;
+      }
+      const valid = raw.generations.filter(
+        (g): g is GenerationMeta =>
+          Boolean(g) &&
+          typeof g.id === 'string' &&
+          typeof g.generation === 'number' &&
+          typeof g.title === 'string',
+      );
+      if (valid.length === 0) return null;
+      const activeExists = valid.some((g) => g.id === raw.activeId);
+      return {
+        activeId: activeExists ? raw.activeId : valid[valid.length - 1].id,
+        generations: valid,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private generationPaths(genId: string): { statePath: string; historyPath: string } {
+    const safeId = genId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const dir = path.join(this.generationsDir, safeId);
+    return {
+      statePath: path.join(dir, 'state.json'),
+      historyPath: path.join(dir, 'history.json'),
+    };
+  }
+
+  private persistGenerationSnapshot(
+    genId: string,
+    state: PersistedDocState,
+    history: PersistedHistory,
+  ): void {
+    const paths = this.generationPaths(genId);
+    writeJsonAtomic(paths.statePath, state);
+    writeJsonAtomic(paths.historyPath, history);
+  }
+
+  private loadGenerationSnapshot(
+    genId: string,
+  ): { state: PersistedDocState; history: PersistedHistory } | null {
+    try {
+      const paths = this.generationPaths(genId);
+      if (!fs.existsSync(paths.statePath)) return null;
+      const rawState = JSON.parse(fs.readFileSync(paths.statePath, 'utf8')) as PersistedDocState;
+      if (!rawState || typeof rawState.bodyHtml !== 'string') return null;
+      let history: PersistedHistory = { undoStack: [], redoStack: [] };
+      if (fs.existsSync(paths.historyPath)) {
+        const parsedHistory = JSON.parse(fs.readFileSync(paths.historyPath, 'utf8')) as PersistedHistory;
+        if (Array.isArray(parsedHistory.undoStack) && Array.isArray(parsedHistory.redoStack)) {
+          history = parsedHistory;
+        }
+      }
+      const normalized = this.buildNormalizedState(
+        rawState.bodyHtml,
+        rawState.title || DEMO_TITLE,
+        rawState.sourceFile ?? null,
+        typeof rawState.docVersion === 'number' ? rawState.docVersion : 1,
+        history,
+        rawState.lastDiff ?? null,
+      );
+      const meta = this.chain.generations.find((g) => g.id === genId);
+      normalized.generationId = genId;
+      normalized.generation = meta?.generation ?? rawState.generation ?? 1;
+      normalized.parentId = meta ? meta.parentId : (rawState.parentId ?? null);
+      normalized.driveFileId = rawState.driveFileId ?? null;
+      normalized.driveFileName = rawState.driveFileName ?? null;
+      return { state: normalized, history };
+    } catch {
+      return null;
+    }
+  }
+
+  private applyActiveChainMetaToState(): void {
+    const activeMeta = this.chain.generations.find((g) => g.id === this.chain.activeId);
+    if (!activeMeta) return;
+    this.state.generationId = activeMeta.id;
+    this.state.generation = activeMeta.generation;
+    this.state.parentId = activeMeta.parentId;
+  }
+
+  private nextMonotonicDocVersion(): number {
+    let maxVer = this.state.docVersion;
+    for (const g of this.chain.generations) {
+      if (g.docVersion > maxVer) maxVer = g.docVersion;
+    }
+    return maxVer + 1;
   }
 
   private tryLoadFromDisk(): { state: PersistedDocState; history: PersistedHistory; mtimeMs: number } | null {
@@ -748,6 +895,11 @@ export class DomStore {
           this.state = reloaded.state;
           this.history = reloaded.history;
           this.lastStateMtimeMs = reloaded.mtimeMs;
+          const loadedChain = this.tryLoadChainFromDisk();
+          if (loadedChain) {
+            this.chain = loadedChain;
+          }
+          this.applyActiveChainMetaToState();
         }
       }
     } catch {
@@ -803,13 +955,258 @@ export class DomStore {
     this.state.historyIndex = this.history.undoStack.length;
     this.state.historyTotal = this.history.undoStack.length + this.history.redoStack.length;
     this.state.lastDiff = lastDiff;
+    this.applyActiveChainMetaToState();
+
+    const activeMeta = this.chain.generations.find((g) => g.id === this.chain.activeId);
+    if (activeMeta) {
+      activeMeta.title = this.state.title;
+      activeMeta.updatedAt = this.state.updatedAt;
+      activeMeta.docVersion = this.state.docVersion;
+      activeMeta.blockCount = this.state.outline.length;
+    }
+
     writeJsonAtomic(this.statePath, this.state);
     writeJsonAtomic(this.historyPath, this.history);
+    this.persistGenerationSnapshot(this.chain.activeId, this.state, this.history);
+    writeJsonAtomic(this.chainPath, this.chain);
     try {
       this.lastStateMtimeMs = fs.statSync(this.statePath).mtimeMs;
     } catch {
       // ignore
     }
+  }
+
+  getChain(): EvolutionChainState {
+    this.syncFromDiskIfChanged();
+    return {
+      activeId: this.chain.activeId,
+      generations: this.chain.generations.map((g) => ({ ...g })),
+    };
+  }
+
+  getGenerationState(genId: string): PersistedDocState | null {
+    this.syncFromDiskIfChanged();
+    if (genId === this.chain.activeId) {
+      return this.state;
+    }
+    return this.loadGenerationSnapshot(genId)?.state ?? null;
+  }
+
+  getPredecessorState(forGenId?: string): PersistedDocState | null {
+    this.syncFromDiskIfChanged();
+    const targetId = forGenId ?? this.chain.activeId;
+    const meta = this.chain.generations.find((g) => g.id === targetId);
+    if (!meta?.parentId) return null;
+    return this.getGenerationState(meta.parentId);
+  }
+
+  rebirthDocument(options?: {
+    title?: string;
+    goal?: string;
+    initialHtml?: string;
+  }): MutationResult {
+    this.syncFromDiskIfChanged();
+    // Ensure current active generation is persisted cleanly before creating its successor.
+    this.persistGenerationSnapshot(this.chain.activeId, this.state, this.history);
+
+    const parentMeta = this.chain.generations.find((g) => g.id === this.chain.activeId);
+    const parentId = parentMeta?.id ?? this.chain.activeId;
+    const parentGen = parentMeta?.generation ?? 1;
+    const parentTitle = this.state.title;
+
+    const maxGen = this.chain.generations.reduce((acc, g) => Math.max(acc, g.generation), 0);
+    const nextGen = maxGen + 1;
+    let nextId = `gen-${nextGen}`;
+    let suffix = 1;
+    while (this.chain.generations.some((g) => g.id === nextId)) {
+      suffix += 1;
+      nextId = `gen-${nextGen}-${suffix}`;
+    }
+
+    const baseTitle = parentTitle.replace(/\s*—\s*Gen\s*\d+(?:\s*\(Rebirth\))?$/i, '').trim() || parentTitle;
+    const nextTitle = options?.title?.trim() || `${baseTitle} — Gen ${nextGen}`;
+    const goalText = options?.goal?.trim();
+
+    const starterHtml =
+      options?.initialHtml?.trim() ||
+      `<h1>${escapeHtmlText(nextTitle)}</h1>
+<p><strong>Rebirth von Grund auf</strong> — im Dialog mit <em>Gen ${parentGen} („${escapeHtmlText(parentTitle)}“)</em>. Keine blinde Kopie: Wir kristallisieren das Konzept neu rund um deine eigenen Kernerkenntnisse.</p>
+<hr class="topic-divider">
+<section class="topic-module topic-indigo">
+<div class="topic-kicker">Gen ${nextGen} · Kernerkenntnisse</div>
+<h2>1. Was ist der wahre Kern?</h2>
+<p>${goalText ? escapeHtmlText(goalText) : `Starte den Frage-Antwort-Dialog mit Gemini Live: Welche 2–3 zentralen Erkenntnisse aus Gen ${parentGen} willst du als Fundament für Gen ${nextGen} setzen?`}</p>
+</section>
+<hr class="topic-divider">
+<section class="topic-module topic-emerald">
+<div class="topic-kicker">Gen ${nextGen} · Neuaufbau im Dialog</div>
+<h2>2. Bewusste Neuausrichtung</h2>
+<ul>
+<li><strong>Übernehmen:</strong> Welche geprüften Zahlen, Fakten oder Bausteine aus Gen ${parentGen} entlehnen wir gezielt?</li>
+<li><strong>Weglassen / Vereinfachen:</strong> Was war in Gen ${parentGen} zu komplex oder unnötig?</li>
+<li><strong>Schärfen:</strong> Welche konkrete Entscheidung oder Frage soll Gen ${nextGen} klarer beantworten?</li>
+</ul>
+</section>`;
+
+    const nextDocVersion = this.nextMonotonicDocVersion();
+    const now = Date.now();
+    this.history = { undoStack: [], redoStack: [] };
+    this.state = this.buildNormalizedState(starterHtml, nextTitle, null, nextDocVersion, this.history, null);
+    this.state.generationId = nextId;
+    this.state.generation = nextGen;
+    this.state.parentId = parentId;
+
+    this.chain.generations.push({
+      id: nextId,
+      generation: nextGen,
+      parentId,
+      title: this.state.title,
+      createdAt: now,
+      updatedAt: now,
+      docVersion: nextDocVersion,
+      blockCount: this.state.outline.length,
+      rebirthGoal: goalText,
+    });
+    this.chain.activeId = nextId;
+
+    const summary = `Rebirth initiiert: Gen ${nextGen} („${this.state.title}“) neu von Grund auf erstellt (Vorgänger: Gen ${parentGen}, Revision ${nextDocVersion}).`;
+    this.persist(null);
+
+    return {
+      state: this.state,
+      affectedIds: this.state.outline.slice(0, 3).map((item) => item.id),
+      diff: null,
+      summary,
+    };
+  }
+
+  switchGeneration(target: string | number): MutationResult {
+    this.syncFromDiskIfChanged();
+    const targetMeta =
+      typeof target === 'number'
+        ? this.chain.generations.find((g) => g.generation === target)
+        : this.chain.generations.find((g) => g.id === target || `gen-${g.generation}` === target);
+
+    if (!targetMeta) {
+      throw new Error(`Dokument-Generation „${String(target)}“ wurde in der Kette nicht gefunden.`);
+    }
+
+    if (targetMeta.id === this.chain.activeId) {
+      return {
+        state: this.state,
+        affectedIds: [],
+        diff: null,
+        summary: `Gen ${targetMeta.generation} („${this.state.title}“) ist bereits aktiv.`,
+      };
+    }
+
+    // Save current generation before switching.
+    this.persistGenerationSnapshot(this.chain.activeId, this.state, this.history);
+
+    const loaded = this.loadGenerationSnapshot(targetMeta.id);
+    if (!loaded) {
+      throw new Error(`Gespeicherter Stand für Gen ${targetMeta.generation} (${targetMeta.id}) nicht gefunden.`);
+    }
+
+    const nextDocVersion = this.nextMonotonicDocVersion();
+    this.history = loaded.history;
+    this.state = {
+      ...loaded.state,
+      docVersion: nextDocVersion,
+      updatedAt: Date.now(),
+    };
+    this.chain.activeId = targetMeta.id;
+    const summary = `Gewechselt zu Gen ${targetMeta.generation} („${this.state.title}“, ${this.state.outline.length} Blöcke).`;
+    this.persist(null);
+
+    return {
+      state: this.state,
+      affectedIds: [],
+      diff: null,
+      summary,
+    };
+  }
+
+  readFromState(
+    targetState: PersistedDocState,
+    opts: {
+      mode: 'outline' | 'node' | 'nodes' | 'search';
+      nodeId?: string;
+      nodeIds?: string[];
+      query?: string;
+    },
+  ): {
+    docVersion: number;
+    generationId?: string;
+    generation?: number;
+    title: string;
+    sourceFile: string | null;
+    outline?: OutlineItem[];
+    nodes?: NodeRecord[];
+    missingIds?: string[];
+  } {
+    if (opts.mode === 'outline') {
+      return {
+        docVersion: targetState.docVersion,
+        generationId: targetState.generationId,
+        generation: targetState.generation,
+        title: targetState.title,
+        sourceFile: targetState.sourceFile,
+        outline: targetState.outline,
+      };
+    }
+
+    if (opts.mode === 'node') {
+      if (!opts.nodeId) {
+        throw new Error('Für mode="node" ist nodeId erforderlich.');
+      }
+      const record = targetState.nodesById[opts.nodeId];
+      return {
+        docVersion: targetState.docVersion,
+        generationId: targetState.generationId,
+        generation: targetState.generation,
+        title: targetState.title,
+        sourceFile: targetState.sourceFile,
+        nodes: record ? [record] : [],
+        missingIds: record ? [] : [opts.nodeId],
+      };
+    }
+
+    if (opts.mode === 'nodes') {
+      const requested = opts.nodeIds ?? [];
+      const found: NodeRecord[] = [];
+      const missingIds: string[] = [];
+      for (const id of requested) {
+        const rec = targetState.nodesById[id];
+        if (rec) found.push(rec);
+        else missingIds.push(id);
+      }
+      return {
+        docVersion: targetState.docVersion,
+        generationId: targetState.generationId,
+        generation: targetState.generation,
+        title: targetState.title,
+        sourceFile: targetState.sourceFile,
+        nodes: found,
+        missingIds,
+      };
+    }
+
+    const q = (opts.query ?? '').trim().toLowerCase();
+    if (!q) {
+      throw new Error('Für mode="search" ist query erforderlich.');
+    }
+    const matches = Object.values(targetState.nodesById).filter((node) =>
+      node.text.toLowerCase().includes(q),
+    );
+    return {
+      docVersion: targetState.docVersion,
+      generationId: targetState.generationId,
+      generation: targetState.generation,
+      title: targetState.title,
+      sourceFile: targetState.sourceFile,
+      nodes: matches.slice(0, 20),
+    };
   }
 
   getState(): PersistedDocState {
@@ -1489,71 +1886,53 @@ export class DomStore {
   }
 
   read(opts: {
-    mode: 'outline' | 'node' | 'nodes' | 'search';
+    mode: 'outline' | 'node' | 'nodes' | 'search' | 'chain';
     nodeId?: string;
     nodeIds?: string[];
     query?: string;
+    generationId?: string;
+    target?: 'active' | 'predecessor';
   }): {
     docVersion: number;
+    generationId?: string;
+    generation?: number;
     title: string;
     sourceFile: string | null;
     outline?: OutlineItem[];
     nodes?: NodeRecord[];
     missingIds?: string[];
+    chain?: EvolutionChainState;
   } {
-    if (opts.mode === 'outline') {
+    this.syncFromDiskIfChanged();
+    if (opts.mode === 'chain') {
       return {
         docVersion: this.state.docVersion,
+        generationId: this.state.generationId,
+        generation: this.state.generation,
         title: this.state.title,
         sourceFile: this.state.sourceFile,
-        outline: this.state.outline,
+        chain: this.getChain(),
       };
     }
 
-    if (opts.mode === 'node') {
-      if (!opts.nodeId) {
-        throw new Error('Für mode="node" ist nodeId erforderlich.');
+    let targetState: PersistedDocState | null = this.state;
+    if (opts.generationId) {
+      targetState = this.getGenerationState(opts.generationId);
+      if (!targetState) {
+        throw new Error(`Dokument-Generation „${opts.generationId}“ wurde nicht gefunden.`);
       }
-      const record = this.state.nodesById[opts.nodeId];
-      return {
-        docVersion: this.state.docVersion,
-        title: this.state.title,
-        sourceFile: this.state.sourceFile,
-        nodes: record ? [record] : [],
-        missingIds: record ? [] : [opts.nodeId],
-      };
-    }
-
-    if (opts.mode === 'nodes') {
-      const requested = opts.nodeIds ?? [];
-      const found: NodeRecord[] = [];
-      const missingIds: string[] = [];
-      for (const id of requested) {
-        const rec = this.state.nodesById[id];
-        if (rec) found.push(rec);
-        else missingIds.push(id);
+    } else if (opts.target === 'predecessor') {
+      targetState = this.getPredecessorState();
+      if (!targetState) {
+        throw new Error('Für die aktuelle Generation existiert noch kein Vorgänger-Dokument (starte zuerst ein Rebirth).');
       }
-      return {
-        docVersion: this.state.docVersion,
-        title: this.state.title,
-        sourceFile: this.state.sourceFile,
-        nodes: found,
-        missingIds,
-      };
     }
 
-    const q = (opts.query ?? '').trim().toLowerCase();
-    if (!q) {
-      throw new Error('Für mode="search" ist query erforderlich.');
-    }
-    const matches = Object.values(this.state.nodesById).filter((node) =>
-      node.text.toLowerCase().includes(q),
-    );
-    return {
-      docVersion: this.state.docVersion,
-      title: this.state.title,
-      sourceFile: this.state.sourceFile,
-      nodes: matches.slice(0, 20),
-    };
+    return this.readFromState(targetState, {
+      mode: opts.mode,
+      nodeId: opts.nodeId,
+      nodeIds: opts.nodeIds,
+      query: opts.query,
+    });
   }
 }

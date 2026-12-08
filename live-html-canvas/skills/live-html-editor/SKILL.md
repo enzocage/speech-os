@@ -23,9 +23,12 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
    - `action: "save_file"` (optional `filePath`): Writes the normalized HTML document back to `filePath` (or the previously loaded `sourceFile`).
    - `action: "set_drive_meta"` (`driveFileId`, optional `driveFileName`): Links or unlinks the active document with a Google Drive file ID for 1-click updates.
    - `action: "replace_text"` (`query`, `replacement`, optional `matchCase`, `wholeWord`, `replaceAll`, `reason`): Safely searches and replaces text inside HTML text nodes in one undoable step.
+   - `action: "rebirth_document"` (optional `title`, `reason` as rebirth goal, optional `html`): Starts a brand-new successor generation (`Gen N+1`) from scratch linked to the current document as predecessor and automatically opens Splitscreen (left = predecessor reference, right = active new generation).
+   - `action: "switch_generation"` (`generationId` or `generation` number): Switches the active document to any generation in the evolution chain (`Gen 1`, `Gen 2`, …).
    - `action: "reset_demo"`: Restores the built-in German demo article.
 
-2. **`canvas_read`** (Read-only, does not trigger side panel redraw):
+2. **`canvas_read`** (Read-only, does not trigger side panel redraw; accepts optional `target: "active" | "predecessor"` or `generationId` to read earlier generations):
+   - `mode: "chain"`: Returns the complete document evolution chain (`activeId` and all `generations` with `id`, `generation`, `parentId`, `title`, `blockCount`).
    - `mode: "outline"`: Returns document title, version, and `{ id, tag, textPreview }` for all blocks.
    - `mode: "node"` (`nodeId`): Returns full text and `outerHtml` of a single node.
    - `mode: "nodes"` (`nodeIds`): Returns full text and `outerHtml` for a list of node IDs (ideal for summarizing visible viewport IDs like `p-4..p-6`).
@@ -61,3 +64,8 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
    - Export clean HTML to a local file via `canvas_action(action="save_file", filePath="<temp_path.html>")` (or use the `stagedPath` provided by the Drive toolbar button).
    - If updating an existing Drive file: `gdrive mutate update <FILE_ID> "<path>"`.
    - If uploading as a new file: `gdrive mutate upload "<path>"` (optionally `--parent <FOLDER_ID>`), then bind the returned ID via `canvas_action(action="set_drive_meta", driveFileId="<NEW_ID>", driveFileName="<name>")`.
+
+### E. Document Evolution ("Rebirth") Q&A Crystallization Workflow
+1. When the user requests a Rebirth of the current concept ("Rebirth starten", "neue Generation aufbauen"), call `canvas_action(action="rebirth_document", title=..., reason=...)`. This creates `Gen N+1` cleanly from zero and opens Splitscreen (left = `Gen N`, right = `Gen N+1`).
+2. **Never blindly copy `Gen N` into `Gen N+1`.** Instead, run a focused Q&A dialogue (1–2 sharp questions per turn) starting from the user's own core insights ("Kernerkenntnisse").
+3. Whenever verified data, numbers, or specific passages from `Gen N` are needed, consult the predecessor via `canvas_read(mode="outline" | "search" | "node", target="predecessor")` and crystallize only what the user actively confirms into `Gen N+1` via `replace_node` / `insert_after` / `batch_replace`.
