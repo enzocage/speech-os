@@ -42,10 +42,13 @@
       </div>
     </header>
 
-    <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
-      <div id="drop-overlay" class="drop-overlay" hidden>HTML-Datei hier ablegen zum Laden</div>
-      <article id="canvas-body" class="canvas-body"></article>
-    </main>
+    <div id="canvas-stage" class="canvas-stage">
+      <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
+        <div id="drop-overlay" class="drop-overlay" hidden>HTML-Datei hier ablegen zum Laden</div>
+        <article id="canvas-body" class="canvas-body"></article>
+      </main>
+      <aside id="focus-ruler" class="focus-ruler" hidden aria-label="Positionen hervorgehobener Textstellen"></aside>
+    </div>
   </div>
   <script type="module" src="/src/main.ts"></script>
 </body>

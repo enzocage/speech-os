@@ -11,7 +11,7 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
 
 1. **`canvas_action`** (Primary `aux_pane` tool — always updates the open Side Panel in place):
    - `action: "open"` (default when called with `{}`): Opens or refreshes the Live HTML Canvas side panel.
-   - `action: "focus_nodes"` (`nodeId` or `nodeIds`, optional `quotes`, optional `reason`): Highlights the referenced nodes (and optional inline `quotes`) without modifying the document or undo history, and smoothly scrolls the viewport so the user sees exactly which passages the answer refers to.
+   - `action: "focus_nodes"` (`nodeId` or `nodeIds`, optional `quotes`, optional `reason`): Highlights all referenced nodes (and optional inline `quotes`) without modifying the document or undo history, displays clickable marker bars along the right scrollbar for every scattered passage, and smoothly scrolls the viewport to the **first (most important)** ID in `nodeIds`.
    - `action: "clear_focus"`: Clears any active answer-reference highlight in the canvas.
    - `action: "replace_node"` (`nodeId`, `html`, optional `reason`): Replaces the addressed node (`data-node-id`) cleanly. Preserve the same tag when revising a paragraph (`<p>...</p>`) or heading (`<h2>...</h2>`), or supply valid semantic HTML blocks.
    - `action: "batch_replace"` (`patches: [{ nodeId, html }, ...]`, optional `reason`): Applies multiple node replacements in one atomic undoable call (ideal for multi-target `trail` commands).

@@ -62,6 +62,7 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.match(item.text, /<button[^>]*id="btn-load-file"[^>]*>Laden<\/button>/);
     assert.match(item.text, /<button[^>]*id="btn-save-file"[^>]*>Speichern<\/button>/);
     assert.match(item.text, /<input[^>]*id="file-input-html"[^>]*type="file"/);
+    assert.match(item.text, /<aside[^>]*id="focus-ruler"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-toggle-diff"[^>]*>Diff: Verlauf<\/button>/);
     assert.ok(!item.text.includes('>Diff: An<'));
 

@@ -120,6 +120,7 @@ const statFocus = document.getElementById('stat-focus') as HTMLButtonElement;
 const statToast = document.getElementById('stat-toast')!;
 const scrollEl = document.getElementById('canvas-scroll')!;
 const bodyEl = document.getElementById('canvas-body')!;
+const focusRulerEl = document.getElementById('focus-ruler')!;
 
 type DiffDisplayMode = 'history' | 'always' | 'off';
 
@@ -134,6 +135,7 @@ let lastBusyState = false;
 let lastAppliedFocusSeq = 0;
 let activeReferenceFocus: ReferenceFocusState | null = null;
 let activeFocusElements: HTMLElement[] = [];
+let activePrimaryFocusEl: HTMLElement | null = null;
 let activeFocusCursor = 0;
 let currentSourceFile: string | null = null;
 let localFileHandle: LocalFileHandle | null = null;
@@ -337,7 +339,7 @@ function highlightQuotesInElement(el: HTMLElement, quotes: string[]): void {
   }
 }
 
-function scrollFocusedElementsIntoView(elements: HTMLElement[]): void {
+function scrollFocusedElementsIntoView(elements: HTMLElement[], primaryEl: HTMLElement | null): void {
   if (elements.length === 0) return;
   const scrollRect = scrollEl.getBoundingClientRect();
   const firstRect = elements[0].getBoundingClientRect();
@@ -350,11 +352,19 @@ function scrollFocusedElementsIntoView(elements: HTMLElement[]): void {
 
   let targetTop: number;
   if (groupHeight <= viewHeight * 0.78) {
-    // Center the entire highlighted group comfortably in the viewport.
+    // All highlighted nodes fit together: center the group comfortably in the viewport.
     targetTop = groupTop - (viewHeight - groupHeight) / 2;
   } else {
-    // Group is taller than viewport: anchor the first highlighted node near the top.
-    targetTop = groupTop - Math.min(72, viewHeight * 0.16);
+    // Scattered or tall highlights: jump directly to the primary (most important) or first node.
+    const anchor = primaryEl ?? elements[0];
+    const anchorRect = anchor.getBoundingClientRect();
+    const anchorTop = anchorRect.top - scrollRect.top + scrollEl.scrollTop;
+    const anchorHeight = anchorRect.height;
+    if (anchorHeight <= viewHeight * 0.65) {
+      targetTop = anchorTop - (viewHeight - anchorHeight) / 2;
+    } else {
+      targetTop = anchorTop - Math.min(72, viewHeight * 0.16);
+    }
   }
 
   scrollEl.scrollTo({
@@ -363,11 +373,62 @@ function scrollFocusedElementsIntoView(elements: HTMLElement[]): void {
   });
 }
 
+function renderFocusRuler(): void {
+  focusRulerEl.innerHTML = '';
+  if (activeFocusElements.length === 0) {
+    focusRulerEl.hidden = true;
+    return;
+  }
+
+  const totalHeight = Math.max(1, scrollEl.scrollHeight);
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const sbWidth = Math.max(0, scrollEl.offsetWidth - scrollEl.clientWidth);
+  focusRulerEl.style.right = `${sbWidth + 2}px`;
+
+  activeFocusElements.forEach((el, idx) => {
+    const rect = el.getBoundingClientRect();
+    const docTop = rect.top - scrollRect.top + scrollEl.scrollTop;
+    const topPct = Math.max(0, Math.min(98.5, (docTop / totalHeight) * 100));
+    const heightPct = Math.max(0.9, Math.min(100 - topPct, (rect.height / totalHeight) * 100));
+
+    const tick = document.createElement('button');
+    tick.type = 'button';
+    tick.className = 'focus-ruler-tick';
+    if (el === activePrimaryFocusEl) {
+      tick.classList.add('is-primary');
+    }
+    tick.style.top = `${topPct.toFixed(2)}%`;
+    tick.style.height = `${heightPct.toFixed(2)}%`;
+
+    const nodeId = el.getAttribute('data-node-id') ?? '';
+    const preview = (el.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    tick.title = preview ? `${nodeId}: ${preview}` : nodeId;
+    tick.setAttribute('aria-label', `Springe zu ${nodeId}`);
+
+    tick.addEventListener('click', (event) => {
+      event.stopPropagation();
+      activeFocusCursor = idx;
+      scrollFocusedElementsIntoView([el], el);
+      el.classList.remove('is-ref-animate');
+      void el.offsetWidth;
+      el.classList.add('is-ref-animate');
+      window.setTimeout(() => el.classList.remove('is-ref-animate'), 1500);
+    });
+
+    focusRulerEl.appendChild(tick);
+  });
+
+  focusRulerEl.hidden = false;
+}
+
 function syncReferenceFocusUi(): void {
   const hasFocus = activeFocusElements.length > 0;
   btnClearFocus.hidden = !hasFocus;
   statFocus.hidden = !hasFocus;
-  if (!hasFocus) return;
+  if (!hasFocus) {
+    renderFocusRuler();
+    return;
+  }
 
   const ids = activeFocusElements
     .map((el) => el.getAttribute('data-node-id'))
@@ -377,6 +438,7 @@ function syncReferenceFocusUi(): void {
       ? ids.join(', ')
       : `${ids[0]} +${ids.length - 1}`;
   statFocus.textContent = `Fokus: ${label}`;
+  renderFocusRuler();
 }
 
 function clearReferenceFocusVisuals(): void {
@@ -386,6 +448,7 @@ function clearReferenceFocusVisuals(): void {
     el.removeAttribute('data-ref-badge');
   });
   activeFocusElements = [];
+  activePrimaryFocusEl = null;
   activeFocusCursor = 0;
   syncReferenceFocusUi();
 }
@@ -405,7 +468,7 @@ function applyReferenceFocus(
     return;
   }
 
-  // Resolve matching elements in DOM order so scrolling & cycling feel natural.
+  // Resolve matching elements in DOM order so the scrollbar ruler & cycling stay top-to-bottom.
   const idSet = new Set(focus.nodeIds);
   const matched = Array.from(bodyEl.querySelectorAll<HTMLElement>('[data-node-id]')).filter((el) => {
     const id = el.getAttribute('data-node-id');
@@ -417,13 +480,19 @@ function applyReferenceFocus(
     return;
   }
 
+  // The first nodeId supplied by the agent is treated as the primary (most important) anchor.
+  const primaryId = focus.nodeIds[0];
+  const primaryEl =
+    matched.find((el) => el.getAttribute('data-node-id') === primaryId) ?? matched[0];
+
   activeFocusElements = matched;
-  activeFocusCursor = 0;
+  activePrimaryFocusEl = primaryEl;
+  activeFocusCursor = Math.max(0, matched.indexOf(primaryEl));
 
   const badgeText = focus.label && focus.label.length <= 42 ? `Bezug: ${focus.label}` : 'Antwort-Bezug';
-  matched.forEach((el, idx) => {
+  matched.forEach((el) => {
     el.classList.add('is-ref-focused');
-    if (idx === 0) {
+    if (el === primaryEl) {
       el.classList.add('is-ref-primary');
       el.setAttribute('data-ref-badge', badgeText);
     }
@@ -440,7 +509,7 @@ function applyReferenceFocus(
   syncReferenceFocusUi();
 
   if (shouldScroll) {
-    scrollFocusedElementsIntoView(matched);
+    scrollFocusedElementsIntoView(matched, primaryEl);
     if (focus.label) {
       setToast(`Fokus: ${focus.label}`);
     } else {
@@ -1066,6 +1135,22 @@ btnShareChat.addEventListener('click', async () => {
     ],
   });
 });
+
+window.addEventListener('resize', () => {
+  if (activeFocusElements.length > 0) {
+    renderFocusRuler();
+  }
+});
+
+if (typeof ResizeObserver !== 'undefined') {
+  const rulerObserver = new ResizeObserver(() => {
+    if (activeFocusElements.length > 0) {
+      renderFocusRuler();
+    }
+  });
+  rulerObserver.observe(bodyEl);
+  rulerObserver.observe(scrollEl);
+}
 
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
