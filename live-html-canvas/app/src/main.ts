@@ -67,6 +67,34 @@ interface CanvasDocumentPayload {
   referenceFocus?: ReferenceFocusState | null;
 }
 
+interface FilePickerWritable {
+  write(data: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface LocalFileHandle {
+  name: string;
+  getFile(): Promise<File>;
+  createWritable(): Promise<FilePickerWritable>;
+}
+
+interface WindowWithFilePickers extends Window {
+  showOpenFilePicker?: (options?: {
+    multiple?: boolean;
+    types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+  }) => Promise<LocalFileHandle[]>;
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+  }) => Promise<LocalFileHandle>;
+}
+
+interface ExportHtmlPayload {
+  exportedHtml?: string;
+  suggestedFileName?: string;
+  docVersion?: number;
+}
+
 const titleEl = document.getElementById('doc-title')!;
 const badgeLiveEl = document.getElementById('badge-live')!;
 const revEl = document.getElementById('doc-rev')!;
@@ -80,6 +108,10 @@ const btnMode = document.getElementById('btn-mode') as HTMLButtonElement;
 const btnClearSel = document.getElementById('btn-clear-sel') as HTMLButtonElement;
 const btnClearFocus = document.getElementById('btn-clear-focus') as HTMLButtonElement;
 const btnShareChat = document.getElementById('btn-share-chat') as HTMLButtonElement;
+const btnLoadFile = document.getElementById('btn-load-file') as HTMLButtonElement;
+const btnSaveFile = document.getElementById('btn-save-file') as HTMLButtonElement;
+const fileInputHtml = document.getElementById('file-input-html') as HTMLInputElement;
+const dropOverlay = document.getElementById('drop-overlay')!;
 const btnResetDemo = document.getElementById('btn-reset-demo') as HTMLButtonElement;
 const statView = document.getElementById('stat-view')!;
 const statHover = document.getElementById('stat-hover')!;
@@ -103,6 +135,10 @@ let lastAppliedFocusSeq = 0;
 let activeReferenceFocus: ReferenceFocusState | null = null;
 let activeFocusElements: HTMLElement[] = [];
 let activeFocusCursor = 0;
+let currentSourceFile: string | null = null;
+let localFileHandle: LocalFileHandle | null = null;
+let localFileShellHtml: string | null = null;
+let dragDepth = 0;
 
 function playCue(kind: 'start' | 'done' | 'step'): void {
   if (!soundEnabled) return;
@@ -549,6 +585,19 @@ function renderDiffOverlays(diff: TransitionDiff | null, shouldJump: boolean): b
   return hasActiveDiffOverlays();
 }
 
+function updateFileStatusUi(): void {
+  const activeName = currentSourceFile
+    ? currentSourceFile.split(/[\\/]/).pop() || currentSourceFile
+    : localFileHandle?.name ?? null;
+  if (activeName) {
+    titleEl.title = `Datei: ${currentSourceFile ?? activeName}`;
+    btnSaveFile.title = `Speichern in ${activeName} (Strg+S, Shift+Klick für Speichern unter)`;
+  } else {
+    titleEl.title = titleEl.textContent || 'Live HTML Canvas';
+    btnSaveFile.title = 'Aktuelles HTML auf Festplatte speichern (Strg+S, Shift+Klick für Speichern unter)';
+  }
+}
+
 function applyDocumentPayload(
   payload: CanvasDocumentPayload,
   options?: { isInitialLoad?: boolean },
@@ -565,8 +614,14 @@ function applyDocumentPayload(
 
   const prevScrollTop = scrollEl.scrollTop;
   currentDocVersion = payload.docVersion;
+  currentSourceFile = payload.sourceFile ?? null;
+  if (currentSourceFile) {
+    localFileHandle = null;
+    localFileShellHtml = null;
+  }
 
   titleEl.textContent = payload.title || 'Live HTML Canvas';
+  updateFileStatusUi();
   revEl.textContent = `Rev. ${payload.docVersion}`;
   btnUndo.disabled = !payload.canUndo;
   btnRedo.disabled = !payload.canRedo;
@@ -758,7 +813,223 @@ statFocus.addEventListener('click', () => {
   window.setTimeout(() => target.classList.remove('is-ref-animate'), 1500);
 });
 
+async function loadHtmlContentFromDisk(
+  rawHtml: string,
+  fileName: string,
+  handle: LocalFileHandle | null,
+): Promise<void> {
+  const titleFromName = fileName.replace(/\.(html?|xhtml)$/i, '').trim() || fileName;
+  const result = await app.callServerTool({
+    name: 'app_ui_command',
+    arguments: {
+      command: 'load_html',
+      html: rawHtml,
+      title: titleFromName,
+    },
+  });
+  if (result.isError) {
+    setToast('HTML-Datei konnte nicht geladen werden.');
+    return;
+  }
+  localFileHandle = handle;
+  localFileShellHtml = rawHtml;
+  const payload = result.structuredContent as CanvasDocumentPayload | undefined;
+  if (payload) {
+    playCue('done');
+    applyDocumentPayload(payload);
+    setToast(`Geladen: ${fileName}`);
+  }
+}
+
+async function handleLoadFileClick(): Promise<void> {
+  const pickerWindow = window as WindowWithFilePickers;
+  if (typeof pickerWindow.showOpenFilePicker === 'function') {
+    try {
+      const handles = await pickerWindow.showOpenFilePicker({
+        multiple: false,
+        types: [
+          {
+            description: 'HTML-Dateien',
+            accept: { 'text/html': ['.html', '.htm'] },
+          },
+        ],
+      });
+      const handle = handles[0];
+      if (!handle) return;
+      const file = await handle.getFile();
+      const text = await file.text();
+      await loadHtmlContentFromDisk(text, file.name, handle);
+      return;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      // Fall back to standard <input type="file"> when iframe sandbox blocks File System Access API.
+    }
+  }
+  fileInputHtml.value = '';
+  fileInputHtml.click();
+}
+
+function triggerBrowserDownload(html: string, fileName: string): void {
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function handleSaveFileClick(forceSaveAs = false): Promise<void> {
+  // 1. Direct server-side save when a local sourceFile path is bound.
+  if (currentSourceFile && !forceSaveAs) {
+    const result = await app.callServerTool({
+      name: 'app_ui_command',
+      arguments: { command: 'save_file' },
+    });
+    if (result.isError) {
+      setToast('Speichern fehlgeschlagen.');
+      return;
+    }
+    const payload = result.structuredContent as CanvasDocumentPayload | undefined;
+    playCue('done');
+    if (payload) {
+      applyDocumentPayload(payload);
+    } else {
+      setToast(`Gespeichert: ${currentSourceFile.split(/[\\/]/).pop() || currentSourceFile}`);
+    }
+    return;
+  }
+
+  // 2. Request clean full HTML (with internal data-node-id attributes stripped) from server.
+  const exportRes = await app.callServerTool({
+    name: 'app_ui_command',
+    arguments: localFileShellHtml
+      ? { command: 'export_html', shellHtml: localFileShellHtml }
+      : { command: 'export_html' },
+  });
+  if (exportRes.isError) {
+    setToast('HTML-Export fehlgeschlagen.');
+    return;
+  }
+  const exported = exportRes.structuredContent as ExportHtmlPayload | undefined;
+  const html = exported?.exportedHtml;
+  const suggestedName = localFileHandle?.name || exported?.suggestedFileName || 'document.html';
+  if (!html) {
+    setToast('Kein HTML zum Speichern vorhanden.');
+    return;
+  }
+
+  // 3. Write directly via active FileSystemFileHandle (if opened/saved via native picker).
+  if (localFileHandle && !forceSaveAs) {
+    try {
+      const writable = await localFileHandle.createWritable();
+      await writable.write(html);
+      await writable.close();
+      localFileShellHtml = html;
+      playCue('done');
+      setToast(`Gespeichert: ${localFileHandle.name}`);
+      return;
+    } catch {
+      // Fall through to save picker / download if permission was revoked.
+    }
+  }
+
+  // 4. Try native Save As file picker when supported by host webview.
+  const pickerWindow = window as WindowWithFilePickers;
+  if (typeof pickerWindow.showSaveFilePicker === 'function') {
+    try {
+      const handle = await pickerWindow.showSaveFilePicker({
+        suggestedName,
+        types: [
+          {
+            description: 'HTML-Dateien',
+            accept: { 'text/html': ['.html', '.htm'] },
+          },
+        ],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(html);
+      await writable.close();
+      localFileHandle = handle;
+      localFileShellHtml = html;
+      updateFileStatusUi();
+      playCue('done');
+      setToast(`Gespeichert: ${handle.name}`);
+      return;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      // Fall back to browser download when iframe sandbox blocks showSaveFilePicker.
+    }
+  }
+
+  // 5. Universal fallback: download clean .html file to disk.
+  triggerBrowserDownload(html, suggestedName);
+  playCue('done');
+  setToast(`Heruntergeladen: ${suggestedName}`);
+}
+
+btnLoadFile.addEventListener('click', () => {
+  void handleLoadFileClick();
+});
+
+fileInputHtml.addEventListener('change', () => {
+  const file = fileInputHtml.files?.[0];
+  if (!file) return;
+  void file
+    .text()
+    .then((text) => loadHtmlContentFromDisk(text, file.name, null))
+    .catch(() => setToast('Datei konnte nicht gelesen werden.'));
+});
+
+btnSaveFile.addEventListener('click', (event) => {
+  void handleSaveFileClick(event.shiftKey);
+});
+
+scrollEl.addEventListener('dragenter', (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  dragDepth += 1;
+  dropOverlay.hidden = false;
+});
+
+scrollEl.addEventListener('dragover', (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'copy';
+});
+
+scrollEl.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) {
+    dropOverlay.hidden = true;
+  }
+});
+
+scrollEl.addEventListener('drop', (event) => {
+  event.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  const file = event.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (!/\.(html?|xhtml)$/i.test(file.name) && file.type !== 'text/html') {
+    setToast('Bitte eine .html- oder .htm-Datei ablegen.');
+    return;
+  }
+  void file
+    .text()
+    .then((text) => loadHtmlContentFromDisk(text, file.name, null))
+    .catch(() => setToast('Datei konnte nicht gelesen werden.'));
+});
+
 btnResetDemo.addEventListener('click', () => {
+  localFileHandle = null;
+  localFileShellHtml = null;
   void runUiCommand('reset_demo');
 });
 
@@ -803,6 +1074,11 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    if (event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      void handleSaveFileClick(event.shiftKey);
+      return;
+    }
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !btnUndo.disabled) {
       event.preventDefault();
       void runUiCommand('undo');

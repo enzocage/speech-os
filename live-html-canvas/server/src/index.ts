@@ -634,10 +634,25 @@ export function createCanvasServer(dataDir: string): {
     'app_ui_command',
     {
       title: 'Canvas UI Command',
-      description: 'App-only endpoint for toolbar actions (undo, redo, set_mode, reload_file, save_file, reset_demo, clear_focus).',
+      description: 'App-only endpoint for toolbar actions (undo, redo, set_mode, load_html, load_file, reload_file, save_file, export_html, reset_demo, clear_focus).',
       inputSchema: {
-        command: z.enum(['undo', 'redo', 'set_mode', 'reload_file', 'save_file', 'reset_demo', 'clear_focus']),
+        command: z.enum([
+          'undo',
+          'redo',
+          'set_mode',
+          'load_html',
+          'load_file',
+          'reload_file',
+          'save_file',
+          'export_html',
+          'reset_demo',
+          'clear_focus',
+        ]),
         mode: z.enum(['delta', 'pure-pointer']).optional(),
+        html: z.string().optional(),
+        title: z.string().optional(),
+        filePath: z.string().optional(),
+        shellHtml: z.string().optional(),
       },
       _meta: {
         ui: {
@@ -662,6 +677,16 @@ export function createCanvasServer(dataDir: string): {
               mode = attentionStore.setMode(args.mode).mode;
             }
             break;
+          case 'load_html': {
+            if (!args.html) return errorResult('Parameter "html" fehlt für load_html.');
+            mutation = domStore.loadHtml(args.html, args.title, null);
+            break;
+          }
+          case 'load_file': {
+            if (!args.filePath) return errorResult('Parameter "filePath" fehlt für load_file.');
+            mutation = domStore.loadFile(args.filePath);
+            break;
+          }
           case 'reload_file': {
             const sourceFile = domStore.getState().sourceFile;
             if (!sourceFile) return errorResult('Keine geladene Datei zum Neuladen vorhanden.');
@@ -669,14 +694,25 @@ export function createCanvasServer(dataDir: string): {
             break;
           }
           case 'save_file': {
-            const saved = domStore.saveFile();
+            const saved = domStore.saveFile(args.filePath);
             mutation = {
               state: domStore.getState(),
               affectedIds: [],
               diff: null,
-              summary: `Gespeichert in ${path.basename(saved.filePath)}.`,
+              summary: `Gespeichert: ${path.basename(saved.filePath)} (${saved.bytesWritten} Bytes).`,
             };
             break;
+          }
+          case 'export_html': {
+            const exported = domStore.exportHtml(args.shellHtml);
+            return {
+              content: [{ type: 'text' as const, text: `Export bereit: ${exported.suggestedFileName}` }],
+              structuredContent: {
+                exportedHtml: exported.html,
+                suggestedFileName: exported.suggestedFileName,
+                docVersion: exported.docVersion,
+              },
+            };
           }
           case 'reset_demo':
             mutation = domStore.resetDemo();

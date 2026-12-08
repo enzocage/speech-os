@@ -880,25 +880,53 @@ export class DomStore {
     return this.loadHtml(raw, undefined, resolved);
   }
 
-  saveFile(targetPath?: string): { filePath: string; bytesWritten: number; docVersion: number } {
-    const destination = targetPath ? path.resolve(targetPath) : this.state.sourceFile;
-    if (!destination) {
-      throw new Error('Kein Zielpfad angegeben und kein sourceFile geladen.');
-    }
-
+  exportHtml(existingShellHtml?: string): { html: string; suggestedFileName: string; docVersion: number } {
+    this.syncFromDiskIfChanged();
     const fragment = parseFragment(this.state.bodyHtml);
     stripNodeIds(fragment);
     const cleanBody = serialize(fragment);
     const safeTitle = escapeHtmlText(this.state.title);
     let outputHtml = `<!DOCTYPE html>\n<html lang="de">\n<head>\n  <meta charset="utf-8">\n  <meta name="viewport" content="width=device-width, initial-scale=1">\n  <title>${safeTitle}</title>\n</head>\n<body>\n${cleanBody}\n</body>\n</html>\n`;
 
-    if (fs.existsSync(destination)) {
-      const existing = fs.readFileSync(destination, 'utf8');
-      const bodyMatch = /(<body[^>]*>)[\s\S]*?(<\/body>)/i.exec(existing);
+    if (existingShellHtml) {
+      const bodyMatch = /(<body[^>]*>)[\s\S]*?(<\/body>)/i.exec(existingShellHtml);
       if (bodyMatch) {
-        outputHtml = existing.replace(bodyMatch[0], `${bodyMatch[1]}\n${cleanBody}\n${bodyMatch[2]}`);
+        outputHtml = existingShellHtml.replace(
+          bodyMatch[0],
+          `${bodyMatch[1]}\n${cleanBody}\n${bodyMatch[2]}`,
+        );
       }
     }
+
+    let suggestedFileName = 'document.html';
+    if (this.state.sourceFile) {
+      suggestedFileName = path.basename(this.state.sourceFile);
+    } else if (this.state.title) {
+      const slug = this.state.title
+        .toLowerCase()
+        .replace(/[^a-z0-9äöüß._-]+/gi, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+      if (slug) {
+        suggestedFileName = slug.endsWith('.html') || slug.endsWith('.htm') ? slug : `${slug}.html`;
+      }
+    }
+
+    return {
+      html: outputHtml,
+      suggestedFileName,
+      docVersion: this.state.docVersion,
+    };
+  }
+
+  saveFile(targetPath?: string): { filePath: string; bytesWritten: number; docVersion: number } {
+    const destination = targetPath ? path.resolve(targetPath) : this.state.sourceFile;
+    if (!destination) {
+      throw new Error('Kein Zielpfad angegeben und kein sourceFile geladen.');
+    }
+
+    const existing = fs.existsSync(destination) ? fs.readFileSync(destination, 'utf8') : undefined;
+    const { html: outputHtml } = this.exportHtml(existing);
 
     fs.mkdirSync(path.dirname(destination), { recursive: true });
     fs.writeFileSync(destination, outputHtml, 'utf8');

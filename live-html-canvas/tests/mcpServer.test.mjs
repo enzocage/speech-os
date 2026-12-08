@@ -59,6 +59,9 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.match(item.text, /<button[^>]*id="btn-clear-diff"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="btn-clear-focus"[^>]*\bhidden\b/);
     assert.match(item.text, /<button[^>]*id="stat-focus"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-load-file"[^>]*>Laden<\/button>/);
+    assert.match(item.text, /<button[^>]*id="btn-save-file"[^>]*>Speichern<\/button>/);
+    assert.match(item.text, /<input[^>]*id="file-input-html"[^>]*type="file"/);
     assert.match(item.text, /<button[^>]*id="btn-toggle-diff"[^>]*>Diff: Verlauf<\/button>/);
     assert.ok(!item.text.includes('>Diff: An<'));
 
@@ -168,6 +171,51 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(undone.structuredContent.historyTotal, 2);
     assert.deepEqual(undone.structuredContent.diff.addedIds, ['li-1', 'li-2']);
     assert.equal(undone.structuredContent.diff.focusNodeId, 'li-1');
+
+    // Load HTML via app_ui_command, export clean HTML preserving shell, and save/reload on disk
+    const loadedUi = await client.callTool({
+      name: 'app_ui_command',
+      arguments: {
+        command: 'load_html',
+        html: '<!DOCTYPE html><html><head><title>Disk Test</title><style>.x{color:red}</style></head><body><h1>Hallo Disk</h1><p>Testabsatz.</p></body></html>',
+        title: 'Disk Test',
+      },
+    });
+    assert.equal(loadedUi.isError, undefined);
+    assert.equal(loadedUi.structuredContent.title, 'Disk Test');
+    assert.ok(loadedUi.structuredContent.bodyHtml.includes('data-node-id="h1-1"'));
+
+    const exported = await client.callTool({
+      name: 'app_ui_command',
+      arguments: {
+        command: 'export_html',
+        shellHtml: '<!DOCTYPE html><html><head><title>Disk Test</title><style>.x{color:red}</style></head><body>old</body></html>',
+      },
+    });
+    assert.equal(exported.isError, undefined);
+    assert.equal(exported.structuredContent.suggestedFileName, 'disk-test.html');
+    assert.ok(exported.structuredContent.exportedHtml.includes('<style>.x{color:red}</style>'));
+    assert.ok(exported.structuredContent.exportedHtml.includes('Hallo Disk'));
+    assert.ok(!exported.structuredContent.exportedHtml.includes('data-node-id='));
+
+    const diskPath = path.join(dataDir, 'saved-output.html');
+    const savedDisk = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'save_file', filePath: diskPath },
+    });
+    assert.equal(savedDisk.isError, undefined);
+    assert.ok(fs.existsSync(diskPath));
+    const diskRaw = fs.readFileSync(diskPath, 'utf8');
+    assert.ok(diskRaw.includes('Hallo Disk'));
+    assert.ok(!diskRaw.includes('data-node-id='));
+
+    const loadedDisk = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'load_file', filePath: diskPath },
+    });
+    assert.equal(loadedDisk.isError, undefined);
+    assert.equal(loadedDisk.structuredContent.sourceFile, diskPath);
+    assert.ok(loadedDisk.structuredContent.bodyHtml.includes('Hallo Disk'));
   } finally {
     await client.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

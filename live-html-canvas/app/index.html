@@ -27,6 +27,9 @@
           <button id="btn-clear-sel" type="button" class="btn" hidden title="Absatzmarkierung aufheben (Esc)">Auswahl ×</button>
           <button id="btn-clear-focus" type="button" class="btn btn-clear-focus" hidden title="Antwort-Fokus und Hervorhebung aufheben (Esc)">Fokus ×</button>
           <button id="btn-share-chat" type="button" class="btn btn-accent" hidden title="Markierten Fokus direkt als Nachricht an die Konversation senden">In Chat teilen</button>
+          <button id="btn-load-file" type="button" class="btn" title="Lokale HTML-Datei von Festplatte laden (oder per Drag & Drop ins Fenster ziehen)">Laden</button>
+          <button id="btn-save-file" type="button" class="btn" title="Aktuelles HTML auf Festplatte speichern (Strg+S, Shift+Klick für Speichern unter)">Speichern</button>
+          <input id="file-input-html" type="file" accept=".html,.htm,text/html" hidden />
           <button id="btn-reset-demo" type="button" class="btn btn-subtle" title="Demo-Dokument wiederherstellen">Demo</button>
         </div>
       </div>
@@ -40,6 +43,7 @@
     </header>
 
     <main id="canvas-scroll" class="canvas-scroll" tabindex="0">
+      <div id="drop-overlay" class="drop-overlay" hidden>HTML-Datei hier ablegen zum Laden</div>
       <article id="canvas-body" class="canvas-body"></article>
     </main>
   </div>
