@@ -6,6 +6,13 @@
         "command": "node ./hooks/inject_attention.mjs",
         "timeout": 3
       }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/clear_busy.mjs",
+        "timeout": 2
+      }
     ]
   }
 }

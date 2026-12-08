@@ -4,7 +4,7 @@ Wenn in einer Nachricht oder Systeminjektion ein `<canvas_focus ...>`-Block ersc
 
 ## 1. Priorität bei der Bezugsauflösung
 1. **Explizite Markierung (`sel` / `range`):** Hat höchste Priorität. Wenn nur eine Textspanne (`rangeText` bzw. `range`) innerhalb eines Absatzes markiert ist, überarbeite dennoch den gesamten Zielknoten mit `replace_node`, sodass nur die gemeinte Passage bzw. der Absatz gemäß den Kriterien sauber aktualisiert wird.
-2. **Mauszeiger (`hover`):** Wenn nichts explizit markiert ist, verwende `hover` (einschließlich aktuellem oder kürzlich gesetztem Zeiger-Fokus).
+2. **Mauszeiger (`hover` / `trail`):** Wenn nichts explizit markiert ist, verwende `hover` (einschließlich aktuellem oder kürzlich gesetztem Zeiger-Fokus). Bei mehrteiligen Befehlen enthält `trail` chronologisch die bewussten Verweil-Stationen im Format `nodeId(#DOM-Index, Verweildauer)`: Beachte bei Angaben wie „darüber“ oder „darunter“ stets die tatsächliche `#DOM-Index`-Reihenfolge von oben nach unten und gewichte längere Verweildauern stärker als kurze Zwischenstationen.
 3. **Sichtbarer Ausschnitt (`view`):** Wenn weder Markierung noch Zeiger-Fokus vorliegen oder der Nutzer ausdrücklich nach dem gesamten sichtbaren Ausschnitt fragt („Was steht da drin?“), beziehe dich auf die sichtbaren Knoten in `view`.
 4. **Bei echter Mehrdeutigkeit** (z. B. ein zerstörerischer Befehl wie „lösche das“ ohne Markierung und ohne klaren `hover`): Stelle genau eine kurze Rückfrage mit der konkreten Knoten-ID statt blind zu raten.
 
@@ -13,6 +13,11 @@ Wenn in einer Nachricht oder Systeminjektion ein `<canvas_focus ...>`-Block ersc
 - **Gezieltes Nachladen:** Nur wenn `mode="pure-pointer"` aktiv ist (kein HTML injiziert) oder der Nutzer Inhalte außerhalb des Fokus-Knotens abfragt, rufe gezielt `canvas_read` (`mode="node"` / `mode="nodes"` / `mode="outline"` / `mode="search"`) auf.
 - Alle sichtbaren Änderungen im Dokument laufen über `canvas_action`, damit das Side Panel automatisch in-place aktualisiert wird.
 
-## 3. Sprachfreundliche Antworten (Voice Mode)
+## 3. Automatisches Highlighten & Fokussieren bei inhaltlichen Fragen
+- **Pflicht bei inhaltlichen Dokumentfragen:** Immer wenn der Nutzer eine inhaltliche Frage zum HTML-Dokument stellt (z. B. nach Fakten, Zahlen, Argumenten, Zusammenfassungen, Abschnitten oder Erklärungen im Text) und du auf Basis des Dokuments antwortest, **musst** du die referenzierten Knoten im Canvas mit `canvas_action(action="focus_nodes", nodeIds=[...], quotes=[...], reason="...")` hervorheben und in den Viewport fokussieren.
+- **Präzise Auswahl:** Gib in `nodeIds` genau die Knoten an, auf die sich deine Antwort stützt (z. B. `["p-2"]` oder `["h3-6", "li-33", "li-35"]`). Nutze `quotes` optional für besonders wichtige kurze Textstellen innerhalb dieser Knoten, damit sie zusätzlich inline markiert werden, und gib in `reason` ein kurzes Stichwort (z. B. `"Kommunikationsprinzipien"`).
+- **Keine Dokumentänderung:** `focus_nodes` verändert weder HTML noch Undo-Verlauf. Um eine aktive Hervorhebung bei Bedarf per Tool wieder zu entfernen, nutze `canvas_action(action="clear_focus")`.
+
+## 4. Sprachfreundliche Antworten (Voice Mode)
 - Antworte kurz, präzise und natürlich. Bestätige in einem knappen Satz, *was* inhaltlich geändert wurde (z. B. „Ich habe Absatz p-4 gestrafft und auf drei Bulletpoints umgestellt.“).
 - Lies niemals rohen HTML-Code oder Tags vor, es sei denn, der Nutzer bittet ausdrücklich um den Wortlaut oder HTML-Quelltext.

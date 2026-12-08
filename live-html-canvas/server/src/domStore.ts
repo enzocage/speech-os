@@ -75,6 +75,7 @@ export interface PersistedDocState {
   canRedo: boolean;
   historyIndex: number;
   historyTotal: number;
+  lastDiff?: TransitionDiff | null;
 }
 
 interface DocSnapshot {
@@ -685,6 +686,7 @@ export class DomStore {
   private readonly historyPath: string;
   private state: PersistedDocState;
   private history: PersistedHistory;
+  private lastStateMtimeMs = 0;
 
   constructor(private readonly dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -695,16 +697,18 @@ export class DomStore {
     if (loaded) {
       this.state = loaded.state;
       this.history = loaded.history;
+      this.lastStateMtimeMs = loaded.mtimeMs;
     } else {
       this.history = { undoStack: [], redoStack: [] };
       this.state = this.buildNormalizedState(DEMO_BODY_HTML, DEMO_TITLE, null, 1);
-      this.persist();
+      this.persist(null);
     }
   }
 
-  private tryLoadFromDisk(): { state: PersistedDocState; history: PersistedHistory } | null {
+  private tryLoadFromDisk(): { state: PersistedDocState; history: PersistedHistory; mtimeMs: number } | null {
     try {
       if (!fs.existsSync(this.statePath)) return null;
+      const stat = fs.statSync(this.statePath);
       const rawState = JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as PersistedDocState;
       if (!rawState || typeof rawState.bodyHtml !== 'string' || typeof rawState.docVersion !== 'number') {
         return null;
@@ -723,10 +727,28 @@ export class DomStore {
         rawState.sourceFile ?? null,
         rawState.docVersion,
         history,
+        rawState.lastDiff ?? null,
       );
-      return { state: normalized, history };
+      return { state: normalized, history, mtimeMs: stat.mtimeMs };
     } catch {
       return null;
+    }
+  }
+
+  private syncFromDiskIfChanged(): void {
+    try {
+      if (!fs.existsSync(this.statePath)) return;
+      const stat = fs.statSync(this.statePath);
+      if (stat.mtimeMs !== this.lastStateMtimeMs) {
+        const reloaded = this.tryLoadFromDisk();
+        if (reloaded) {
+          this.state = reloaded.state;
+          this.history = reloaded.history;
+          this.lastStateMtimeMs = reloaded.mtimeMs;
+        }
+      }
+    } catch {
+      // Keep current in-memory state on transient stat error.
     }
   }
 
@@ -736,6 +758,7 @@ export class DomStore {
     sourceFile: string | null,
     docVersion: number,
     history: PersistedHistory = this.history,
+    lastDiff: TransitionDiff | null = null,
   ): PersistedDocState {
     const fragment = parseFragment(rawHtml);
     fragment.childNodes = sanitizeNodeList(fragment.childNodes);
@@ -755,6 +778,7 @@ export class DomStore {
       canRedo: history.redoStack.length > 0,
       historyIndex: history.undoStack.length,
       historyTotal: history.undoStack.length + history.redoStack.length,
+      lastDiff,
     };
   }
 
@@ -770,20 +794,28 @@ export class DomStore {
     this.history.redoStack = [];
   }
 
-  private persist(): void {
+  private persist(lastDiff: TransitionDiff | null = null): void {
     this.state.canUndo = this.history.undoStack.length > 0;
     this.state.canRedo = this.history.redoStack.length > 0;
     this.state.historyIndex = this.history.undoStack.length;
     this.state.historyTotal = this.history.undoStack.length + this.history.redoStack.length;
+    this.state.lastDiff = lastDiff;
     writeJsonAtomic(this.statePath, this.state);
     writeJsonAtomic(this.historyPath, this.history);
+    try {
+      this.lastStateMtimeMs = fs.statSync(this.statePath).mtimeMs;
+    } catch {
+      // ignore
+    }
   }
 
   getState(): PersistedDocState {
+    this.syncFromDiskIfChanged();
     return this.state;
   }
 
   open(): MutationResult {
+    this.syncFromDiskIfChanged();
     return {
       state: this.state,
       affectedIds: [],
@@ -827,13 +859,14 @@ export class DomStore {
       sourceFile === undefined ? null : sourceFile,
       this.state.docVersion + 1,
     );
-    this.persist();
-
     const summary = `Dokument „${this.state.title}“ geladen (${this.state.outline.length} adressierbare Blöcke, Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
+
     return {
       state: this.state,
       affectedIds: this.state.outline.slice(0, 3).map((item) => item.id),
-      diff: computeTransitionDiff(prevState, this.state, 'edit', summary),
+      diff,
       summary,
     };
   }
@@ -951,10 +984,62 @@ export class DomStore {
     const summary = reason
       ? `${reason} (Knoten ${idLabel}, Revision ${this.state.docVersion}).`
       : `Knoten ${nodeId} aktualisiert → ${idLabel} (Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
     return {
       state: this.state,
       affectedIds,
-      diff: computeTransitionDiff(prevState, this.state, 'edit', summary),
+      diff,
+      summary,
+    };
+  }
+
+  batchReplace(patches: Array<{ nodeId: string; html: string }>, reason?: string): MutationResult {
+    this.syncFromDiskIfChanged();
+    if (patches.length === 0) {
+      throw new Error('Mindestens ein Patch ist für batch_replace erforderlich.');
+    }
+    const prevState = this.state;
+    const docFrag = parseFragment(this.state.bodyHtml);
+    const counters = extractCountersFromBody(docFrag);
+    const allAffected: string[] = [];
+
+    this.pushUndoSnapshot();
+    for (const patch of patches) {
+      const location = findNodeLocation(docFrag, patch.nodeId);
+      if (!location) {
+        throw new Error(`Knoten „${patch.nodeId}“ wurde im Dokument nicht gefunden.`);
+      }
+      const targetTag = location.element.tagName.toLowerCase();
+      const newNodes = this.parseSanitizedPatchFragment(patch.html, targetTag, counters, patch.nodeId);
+      allAffected.push(...collectTopLevelIds(newNodes));
+      location.parent.childNodes.splice(location.index, 1, ...newNodes);
+      for (const inserted of newNodes) {
+        if ('parentNode' in inserted) {
+          (inserted as { parentNode: ParentNode | null }).parentNode = location.parent;
+        }
+      }
+    }
+
+    assignNodeIds(docFrag, counters);
+    const nextHtml = serialize(docFrag);
+    this.state = this.buildNormalizedState(
+      nextHtml,
+      this.state.title,
+      this.state.sourceFile,
+      this.state.docVersion + 1,
+    );
+
+    const idLabel = allAffected.join(', ');
+    const summary = reason
+      ? `${reason} (${idLabel}, Revision ${this.state.docVersion}).`
+      : `${patches.length} Knoten aktualisiert (${idLabel}, Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
+    return {
+      state: this.state,
+      affectedIds: allAffected,
+      diff,
       summary,
     };
   }
@@ -999,10 +1084,12 @@ export class DomStore {
     const summary = reason
       ? `${reason} (${idLabel} ${dirLabel} ${nodeId} eingefügt, Revision ${this.state.docVersion}).`
       : `Neuer Block ${idLabel} ${dirLabel} ${nodeId} eingefügt (Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
     return {
       state: this.state,
       affectedIds,
-      diff: computeTransitionDiff(prevState, this.state, 'edit', summary),
+      diff,
       summary,
     };
   }
@@ -1047,15 +1134,18 @@ export class DomStore {
     const summary = reason
       ? `${reason} (${label} entfernt, Revision ${this.state.docVersion}).`
       : `Knoten ${label} entfernt (Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
     return {
       state: this.state,
       affectedIds: [],
-      diff: computeTransitionDiff(prevState, this.state, 'edit', summary),
+      diff,
       summary,
     };
   }
 
   undo(): MutationResult {
+    this.syncFromDiskIfChanged();
     const prev = this.history.undoStack.pop();
     if (!prev) {
       return {
@@ -1079,10 +1169,9 @@ export class DomStore {
       prev.sourceFile,
       this.state.docVersion + 1,
     );
-    this.persist();
-
-    const summary = `Schritt ${this.state.historyIndex}/${this.state.historyTotal}: Rückgängig (Revision ${this.state.docVersion}).`;
+    const summary = `Schritt ${this.history.undoStack.length}/${this.history.undoStack.length + this.history.redoStack.length}: Rückgängig (Revision ${this.state.docVersion}).`;
     const diff = computeTransitionDiff(prevState, this.state, 'undo', summary);
+    this.persist(diff);
     return {
       state: this.state,
       affectedIds: diff.addedIds.length > 0 ? diff.addedIds : diff.modifiedNodes.map((m) => m.id),
@@ -1092,6 +1181,7 @@ export class DomStore {
   }
 
   redo(): MutationResult {
+    this.syncFromDiskIfChanged();
     const next = this.history.redoStack.pop();
     if (!next) {
       return {
@@ -1115,10 +1205,9 @@ export class DomStore {
       next.sourceFile,
       this.state.docVersion + 1,
     );
-    this.persist();
-
-    const summary = `Schritt ${this.state.historyIndex}/${this.state.historyTotal}: Vorwärts (Revision ${this.state.docVersion}).`;
+    const summary = `Schritt ${this.history.undoStack.length}/${this.history.undoStack.length + this.history.redoStack.length}: Vorwärts (Revision ${this.state.docVersion}).`;
     const diff = computeTransitionDiff(prevState, this.state, 'redo', summary);
+    this.persist(diff);
     return {
       state: this.state,
       affectedIds: diff.addedIds.length > 0 ? diff.addedIds : diff.modifiedNodes.map((m) => m.id),
@@ -1128,6 +1217,7 @@ export class DomStore {
   }
 
   resetDemo(): MutationResult {
+    this.syncFromDiskIfChanged();
     const prevState = this.state;
     this.pushUndoSnapshot();
     this.state = this.buildNormalizedState(
@@ -1136,13 +1226,13 @@ export class DomStore {
       null,
       this.state.docVersion + 1,
     );
-    this.persist();
-
     const summary = `Demo-Dokument wiederhergestellt (Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    this.persist(diff);
     return {
       state: this.state,
       affectedIds: this.state.outline.slice(0, 2).map((n) => n.id),
-      diff: computeTransitionDiff(prevState, this.state, 'edit', summary),
+      diff,
       summary,
     };
   }

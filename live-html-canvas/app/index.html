@@ -10,7 +10,7 @@
     <header id="toolbar" class="toolbar">
       <div class="toolbar-row">
         <div class="title-group">
-          <span class="badge-live" title="ID-Pointer Live-Verbindung">LIVE</span>
+          <span id="badge-live" class="badge-live" title="ID-Pointer Live-Verbindung">LIVE</span>
           <h1 id="doc-title" class="doc-title">Live HTML Canvas</h1>
           <span id="doc-rev" class="meta-pill">Rev. –</span>
         </div>
@@ -20,10 +20,12 @@
             <span id="history-counter" class="step-counter" title="Position in der Änderungs-Historie (max. 100 Schritte)">0 / 0</span>
             <button id="btn-redo" type="button" class="btn btn-step" disabled title="Vorwärts (Strg+Y / Alt+Rechts)">Vorwärts ▶</button>
           </div>
-          <button id="btn-toggle-diff" type="button" class="btn btn-accent" title="Visuelle Hervorhebung von Hinzufügungen & Löschungen umschalten">Diff: An</button>
+          <button id="btn-clear-diff" type="button" class="btn btn-clear-diff" hidden title="Diff-Formatierungen aus dem HTML-Text entfernen (Esc)">Clear ×</button>
+          <button id="btn-toggle-diff" type="button" class="btn" title="Diff-Markierungen umschalten: Verlauf (nur Zurück/Vorwärts) / Immer / Aus">Diff: Verlauf</button>
           <button id="btn-toggle-sound" type="button" class="btn btn-accent" title="Akustisches Bestätigungssignal bei Befehlsannahme umschalten">Ton: An</button>
           <button id="btn-mode" type="button" class="btn btn-mode" title="Zwischen Delta-Modus und Pure-Pointer-Sparmodus wechseln">Modus: Delta</button>
           <button id="btn-clear-sel" type="button" class="btn" hidden title="Absatzmarkierung aufheben (Esc)">Auswahl ×</button>
+          <button id="btn-clear-focus" type="button" class="btn btn-clear-focus" hidden title="Antwort-Fokus und Hervorhebung aufheben (Esc)">Fokus ×</button>
           <button id="btn-share-chat" type="button" class="btn btn-accent" hidden title="Markierten Fokus direkt als Nachricht an die Konversation senden">In Chat teilen</button>
           <button id="btn-reset-demo" type="button" class="btn btn-subtle" title="Demo-Dokument wiederherstellen">Demo</button>
         </div>
@@ -32,6 +34,7 @@
         <span id="stat-view" class="stat-chip">Sichtbar: –</span>
         <span id="stat-hover" class="stat-chip">Zeiger: –</span>
         <span id="stat-sel" class="stat-chip">Markiert: –</span>
+        <button id="stat-focus" type="button" class="stat-chip stat-chip-focus" hidden title="Klicken, um zur nächsten hervorgehobenen Textstelle zu springen">Fokus: –</button>
         <span id="stat-toast" class="stat-toast"></span>
       </div>
     </header>

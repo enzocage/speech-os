@@ -39,7 +39,16 @@ interface TransitionDiff {
   summary: string;
 }
 
+interface ReferenceFocusState {
+  seq: number;
+  nodeIds: string[];
+  quotes?: string[];
+  label?: string;
+  updatedAt: number;
+}
+
 interface CanvasDocumentPayload {
+  focusOnly?: boolean;
   docVersion: number;
   title: string;
   sourceFile?: string | null;
@@ -55,33 +64,45 @@ interface CanvasDocumentPayload {
   diff?: TransitionDiff | null;
   reason?: string;
   attentionMode?: AttentionMode;
+  referenceFocus?: ReferenceFocusState | null;
 }
 
 const titleEl = document.getElementById('doc-title')!;
+const badgeLiveEl = document.getElementById('badge-live')!;
 const revEl = document.getElementById('doc-rev')!;
 const btnUndo = document.getElementById('btn-undo') as HTMLButtonElement;
 const btnRedo = document.getElementById('btn-redo') as HTMLButtonElement;
 const historyCounterEl = document.getElementById('history-counter')!;
+const btnClearDiff = document.getElementById('btn-clear-diff') as HTMLButtonElement;
 const btnToggleDiff = document.getElementById('btn-toggle-diff') as HTMLButtonElement;
 const btnToggleSound = document.getElementById('btn-toggle-sound') as HTMLButtonElement;
 const btnMode = document.getElementById('btn-mode') as HTMLButtonElement;
 const btnClearSel = document.getElementById('btn-clear-sel') as HTMLButtonElement;
+const btnClearFocus = document.getElementById('btn-clear-focus') as HTMLButtonElement;
 const btnShareChat = document.getElementById('btn-share-chat') as HTMLButtonElement;
 const btnResetDemo = document.getElementById('btn-reset-demo') as HTMLButtonElement;
 const statView = document.getElementById('stat-view')!;
 const statHover = document.getElementById('stat-hover')!;
 const statSel = document.getElementById('stat-sel')!;
+const statFocus = document.getElementById('stat-focus') as HTMLButtonElement;
 const statToast = document.getElementById('stat-toast')!;
 const scrollEl = document.getElementById('canvas-scroll')!;
 const bodyEl = document.getElementById('canvas-body')!;
 
+type DiffDisplayMode = 'history' | 'always' | 'off';
+
 const app = new App({ name: 'Live HTML Canvas', version: '0.1.0' }, {});
 let tracker: AttentionTracker | null = null;
 let currentDocVersion = 0;
-let diffEnabled = true;
+let diffMode: DiffDisplayMode = 'history';
 let soundEnabled = true;
 let latestDiff: TransitionDiff | null = null;
 let audioCtx: AudioContext | null = null;
+let lastBusyState = false;
+let lastAppliedFocusSeq = 0;
+let activeReferenceFocus: ReferenceFocusState | null = null;
+let activeFocusElements: HTMLElement[] = [];
+let activeFocusCursor = 0;
 
 function playCue(kind: 'start' | 'done' | 'step'): void {
   if (!soundEnabled) return;
@@ -162,8 +183,256 @@ function setToast(message: string): void {
   statToast.textContent = message;
 }
 
+function setAgentBusy(busy: boolean): void {
+  badgeLiveEl.textContent = busy ? 'ARBEITET…' : 'LIVE';
+  badgeLiveEl.classList.toggle('is-busy', busy);
+  if (busy && !lastBusyState) {
+    setToast('Agent arbeitet…');
+  } else if (!busy && lastBusyState && statToast.textContent === 'Agent arbeitet…') {
+    setToast('Bereit.');
+  }
+  lastBusyState = busy;
+}
+
+function shouldShowDiff(diff: TransitionDiff | null): boolean {
+  if (!diff) return false;
+  if (diffMode === 'off') return false;
+  if (diffMode === 'always') return true;
+  return diff.direction === 'undo' || diff.direction === 'redo';
+}
+
+function updateDiffToggleButton(): void {
+  if (diffMode === 'history') {
+    btnToggleDiff.textContent = 'Diff: Verlauf';
+    btnToggleDiff.classList.remove('btn-accent', 'btn-subtle');
+  } else if (diffMode === 'always') {
+    btnToggleDiff.textContent = 'Diff: Immer';
+    btnToggleDiff.classList.add('btn-accent');
+    btnToggleDiff.classList.remove('btn-subtle');
+  } else {
+    btnToggleDiff.textContent = 'Diff: Aus';
+    btnToggleDiff.classList.remove('btn-accent');
+    btnToggleDiff.classList.add('btn-subtle');
+  }
+}
+
+function hasActiveDiffOverlays(): boolean {
+  return (
+    bodyEl.querySelector('[data-diff-ui], [data-diff-ghost], .diff-added, .diff-modified') !== null
+  );
+}
+
+function syncClearDiffButton(): void {
+  btnClearDiff.hidden = !hasActiveDiffOverlays();
+}
+
+function dismissActiveDiff(showFeedback = false): void {
+  if (!latestDiff && !hasActiveDiffOverlays()) {
+    syncClearDiffButton();
+    return;
+  }
+  latestDiff = null;
+  bodyEl.querySelectorAll('.just-patched').forEach((el) => el.classList.remove('just-patched'));
+  clearDiffOverlays();
+  if (showFeedback) {
+    setToast('Diff-Formatierungen entfernt.');
+  }
+}
+
 function clearUpdatingIndicators(): void {
   bodyEl.querySelectorAll('.is-updating').forEach((el) => el.classList.remove('is-updating'));
+}
+
+function unwrapRefQuoteMarks(): void {
+  bodyEl.querySelectorAll('mark[data-ref-mark="true"]').forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    parent.removeChild(mark);
+    parent.normalize();
+  });
+}
+
+function highlightQuotesInElement(el: HTMLElement, quotes: string[]): void {
+  const normalizedQuotes = quotes
+    .map((q) => q.trim())
+    .filter((q) => q.length >= 2);
+  if (normalizedQuotes.length === 0) return;
+
+  for (const quote of normalizedQuotes) {
+    const lowerQuote = quote.toLowerCase();
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const textNodes: Text[] = [];
+    let current = walker.nextNode();
+    while (current) {
+      if (
+        current.nodeType === Node.TEXT_NODE &&
+        current.parentElement &&
+        !current.parentElement.closest('mark[data-ref-mark="true"], [data-diff-ui], [data-diff-ghost]')
+      ) {
+        textNodes.push(current as Text);
+      }
+      current = walker.nextNode();
+    }
+
+    for (const textNode of textNodes) {
+      const value = textNode.nodeValue ?? '';
+      const matchIdx = value.toLowerCase().indexOf(lowerQuote);
+      if (matchIdx === -1) continue;
+
+      const before = value.slice(0, matchIdx);
+      const matched = value.slice(matchIdx, matchIdx + quote.length);
+      const after = value.slice(matchIdx + quote.length);
+
+      const frag = document.createDocumentFragment();
+      if (before) frag.appendChild(document.createTextNode(before));
+      const mark = document.createElement('mark');
+      mark.className = 'ref-quote-mark';
+      mark.setAttribute('data-ref-mark', 'true');
+      mark.textContent = matched;
+      frag.appendChild(mark);
+      if (after) frag.appendChild(document.createTextNode(after));
+
+      textNode.parentNode?.replaceChild(frag, textNode);
+      break;
+    }
+  }
+}
+
+function scrollFocusedElementsIntoView(elements: HTMLElement[]): void {
+  if (elements.length === 0) return;
+  const scrollRect = scrollEl.getBoundingClientRect();
+  const firstRect = elements[0].getBoundingClientRect();
+  const lastRect = elements[elements.length - 1].getBoundingClientRect();
+
+  const groupTop = firstRect.top - scrollRect.top + scrollEl.scrollTop;
+  const groupBottom = lastRect.bottom - scrollRect.top + scrollEl.scrollTop;
+  const groupHeight = Math.max(0, groupBottom - groupTop);
+  const viewHeight = scrollEl.clientHeight;
+
+  let targetTop: number;
+  if (groupHeight <= viewHeight * 0.78) {
+    // Center the entire highlighted group comfortably in the viewport.
+    targetTop = groupTop - (viewHeight - groupHeight) / 2;
+  } else {
+    // Group is taller than viewport: anchor the first highlighted node near the top.
+    targetTop = groupTop - Math.min(72, viewHeight * 0.16);
+  }
+
+  scrollEl.scrollTo({
+    top: Math.max(0, targetTop),
+    behavior: 'smooth',
+  });
+}
+
+function syncReferenceFocusUi(): void {
+  const hasFocus = activeFocusElements.length > 0;
+  btnClearFocus.hidden = !hasFocus;
+  statFocus.hidden = !hasFocus;
+  if (!hasFocus) return;
+
+  const ids = activeFocusElements
+    .map((el) => el.getAttribute('data-node-id'))
+    .filter((id): id is string => Boolean(id));
+  const label =
+    ids.length <= 2
+      ? ids.join(', ')
+      : `${ids[0]} +${ids.length - 1}`;
+  statFocus.textContent = `Fokus: ${label}`;
+}
+
+function clearReferenceFocusVisuals(): void {
+  unwrapRefQuoteMarks();
+  bodyEl.querySelectorAll<HTMLElement>('.is-ref-focused').forEach((el) => {
+    el.classList.remove('is-ref-focused', 'is-ref-primary', 'is-ref-animate');
+    el.removeAttribute('data-ref-badge');
+  });
+  activeFocusElements = [];
+  activeFocusCursor = 0;
+  syncReferenceFocusUi();
+}
+
+function applyReferenceFocus(
+  focus: ReferenceFocusState | null | undefined,
+  shouldScroll: boolean,
+): void {
+  if (!focus) return;
+  if (focus.seq > lastAppliedFocusSeq) {
+    lastAppliedFocusSeq = focus.seq;
+  }
+  activeReferenceFocus = focus;
+  clearReferenceFocusVisuals();
+
+  if (!focus.nodeIds || focus.nodeIds.length === 0) {
+    return;
+  }
+
+  // Resolve matching elements in DOM order so scrolling & cycling feel natural.
+  const idSet = new Set(focus.nodeIds);
+  const matched = Array.from(bodyEl.querySelectorAll<HTMLElement>('[data-node-id]')).filter((el) => {
+    const id = el.getAttribute('data-node-id');
+    return Boolean(id && idSet.has(id));
+  });
+
+  if (matched.length === 0) {
+    syncReferenceFocusUi();
+    return;
+  }
+
+  activeFocusElements = matched;
+  activeFocusCursor = 0;
+
+  const badgeText = focus.label && focus.label.length <= 42 ? `Bezug: ${focus.label}` : 'Antwort-Bezug';
+  matched.forEach((el, idx) => {
+    el.classList.add('is-ref-focused');
+    if (idx === 0) {
+      el.classList.add('is-ref-primary');
+      el.setAttribute('data-ref-badge', badgeText);
+    }
+    if (shouldScroll) {
+      void el.offsetWidth;
+      el.classList.add('is-ref-animate');
+      window.setTimeout(() => el.classList.remove('is-ref-animate'), 1500);
+    }
+    if (focus.quotes && focus.quotes.length > 0) {
+      highlightQuotesInElement(el, focus.quotes);
+    }
+  });
+
+  syncReferenceFocusUi();
+
+  if (shouldScroll) {
+    scrollFocusedElementsIntoView(matched);
+    if (focus.label) {
+      setToast(`Fokus: ${focus.label}`);
+    } else {
+      setToast(`Fokussiert: ${focus.nodeIds.join(', ')}`);
+    }
+  }
+}
+
+function dismissReferenceFocus(notifyServer = true, showFeedback = false): void {
+  if (activeFocusElements.length === 0 && (!activeReferenceFocus || activeReferenceFocus.nodeIds.length === 0)) {
+    return;
+  }
+  activeReferenceFocus = null;
+  clearReferenceFocusVisuals();
+  if (showFeedback) {
+    setToast('Antwort-Fokus aufgehoben.');
+  }
+  if (notifyServer) {
+    void app
+      .callServerTool({ name: 'app_ui_command', arguments: { command: 'clear_focus' } })
+      .then((res) => {
+        const sc = res.structuredContent as CanvasDocumentPayload | undefined;
+        if (sc?.referenceFocus && sc.referenceFocus.seq > lastAppliedFocusSeq) {
+          lastAppliedFocusSeq = sc.referenceFocus.seq;
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 function clearDiffOverlays(): void {
@@ -172,11 +441,12 @@ function clearDiffOverlays(): void {
     el.classList.remove('diff-added', 'diff-modified');
     el.removeAttribute('data-diff-badge');
   });
+  syncClearDiffButton();
 }
 
-function renderDiffOverlays(diff: TransitionDiff | null, shouldJump: boolean): void {
+function renderDiffOverlays(diff: TransitionDiff | null, shouldJump: boolean): boolean {
   clearDiffOverlays();
-  if (!diff || !diffEnabled) return;
+  if (!diff || !shouldShowDiff(diff)) return false;
 
   const addedBadgeText = diff.direction === 'undo' ? '+ Wiederhergestellt' : '+ Hinzugefügt';
   for (const addedId of diff.addedIds) {
@@ -263,6 +533,8 @@ function renderDiffOverlays(diff: TransitionDiff | null, shouldJump: boolean): v
     }
   }
 
+  syncClearDiffButton();
+
   if (shouldJump && diff.focusNodeId) {
     let focusTarget: HTMLElement | null = null;
     if (diff.focusNodeId.startsWith('__ghost__')) {
@@ -274,9 +546,23 @@ function renderDiffOverlays(diff: TransitionDiff | null, shouldJump: boolean): v
     }
     focusTarget?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
+  return hasActiveDiffOverlays();
 }
 
-function applyDocumentPayload(payload: CanvasDocumentPayload): void {
+function applyDocumentPayload(
+  payload: CanvasDocumentPayload,
+  options?: { isInitialLoad?: boolean },
+): void {
+  const isInitialLoad = options?.isInitialLoad ?? false;
+
+  if (payload.focusOnly && payload.referenceFocus) {
+    if (payload.reason) {
+      setToast(payload.reason);
+    }
+    applyReferenceFocus(payload.referenceFocus, !isInitialLoad);
+    return;
+  }
+
   const prevScrollTop = scrollEl.scrollTop;
   currentDocVersion = payload.docVersion;
 
@@ -298,8 +584,8 @@ function applyDocumentPayload(payload: CanvasDocumentPayload): void {
     scrollEl.scrollTop = prevScrollTop;
   }
 
-  latestDiff = payload.diff ?? null;
-  renderDiffOverlays(latestDiff, true);
+  latestDiff = isInitialLoad ? null : (payload.diff ?? null);
+  const diffRendered = renderDiffOverlays(latestDiff, !isInitialLoad);
 
   tracker?.setDocumentContext(payload.docVersion, payload.attentionMode);
   if (tracker) {
@@ -307,7 +593,7 @@ function applyDocumentPayload(payload: CanvasDocumentPayload): void {
   }
 
   const highlightIds = payload.highlightIds ?? [];
-  if (highlightIds.length > 0) {
+  if (!isInitialLoad && highlightIds.length > 0) {
     let firstTarget: HTMLElement | null = null;
     for (const id of highlightIds) {
       const el = bodyEl.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`);
@@ -318,20 +604,30 @@ function applyDocumentPayload(payload: CanvasDocumentPayload): void {
       el.classList.add('just-patched');
       window.setTimeout(() => el.classList.remove('just-patched'), 1600);
     }
-    if (!latestDiff?.focusNodeId && firstTarget) {
+    if (!diffRendered && firstTarget) {
       firstTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
+
+  if (payload.referenceFocus) {
+    const isNewFocus = payload.referenceFocus.seq > lastAppliedFocusSeq;
+    applyReferenceFocus(payload.referenceFocus, !isInitialLoad && isNewFocus);
+  }
 }
 
-async function fetchFullDocument(): Promise<void> {
+async function fetchFullDocument(
+  options: { playUpdateCue?: boolean; isInitialLoad?: boolean } = {},
+): Promise<void> {
   const result = await app.callServerTool({
     name: 'app_get_document',
     arguments: {},
   });
   const payload = result.structuredContent as CanvasDocumentPayload | undefined;
   if (payload) {
-    applyDocumentPayload(payload);
+    if (options.playUpdateCue && payload.diff) {
+      playCue('done');
+    }
+    applyDocumentPayload(payload, { isInitialLoad: options.isInitialLoad });
   }
 }
 
@@ -363,24 +659,34 @@ app.onhostcontextchanged = (ctx) => {
 
 app.ontoolinput = (params) => {
   const args = params.arguments ?? {};
+  const action = typeof args.action === 'string' ? args.action : 'open';
+  if (action === 'focus_nodes' || action === 'clear_focus') {
+    if (action === 'focus_nodes') {
+      setToast('Fokussiere Textstelle…');
+    }
+    return;
+  }
   const targetId = typeof args.nodeId === 'string' ? args.nodeId : null;
   if (targetId) {
     const el = bodyEl.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(targetId)}"]`);
     el?.classList.add('is-updating');
   }
-  if (typeof args.action === 'string' && args.action !== 'open') {
+  if (action !== 'open') {
     playCue('start');
-    setToast(`Bearbeite (${args.action})…`);
+    setAgentBusy(true);
+    setToast(`Bearbeite (${action})…`);
   }
 };
 
 app.ontoolcancelled = (params) => {
   clearUpdatingIndicators();
+  setAgentBusy(false);
   setToast(params.reason ? `Abgebrochen: ${params.reason}` : 'Vorgang abgebrochen.');
 };
 
 app.ontoolresult = (result) => {
   clearUpdatingIndicators();
+  setAgentBusy(false);
   if (result.isError) {
     setToast('Fehler bei Tool-Ausführung.');
     return;
@@ -390,10 +696,12 @@ app.ontoolresult = (result) => {
 
   if (payload.diff) {
     playCue('done');
+  } else if (payload.focusOnly && payload.referenceFocus?.nodeIds.length) {
+    playCue('step');
   }
 
   if (payload.largeDocument && !payload.bodyHtml) {
-    void fetchFullDocument();
+    void fetchFullDocument({ playUpdateCue: false, isInitialLoad: false });
     return;
   }
   applyDocumentPayload(payload);
@@ -407,10 +715,13 @@ btnRedo.addEventListener('click', () => {
   if (!btnRedo.disabled) void runUiCommand('redo');
 });
 
+btnClearDiff.addEventListener('click', () => {
+  dismissActiveDiff(true);
+});
+
 btnToggleDiff.addEventListener('click', () => {
-  diffEnabled = !diffEnabled;
-  btnToggleDiff.textContent = diffEnabled ? 'Diff: An' : 'Diff: Aus';
-  btnToggleDiff.classList.toggle('btn-accent', diffEnabled);
+  diffMode = diffMode === 'history' ? 'always' : diffMode === 'always' ? 'off' : 'history';
+  updateDiffToggleButton();
   renderDiffOverlays(latestDiff, false);
 });
 
@@ -432,8 +743,40 @@ btnClearSel.addEventListener('click', () => {
   tracker?.clearSelection();
 });
 
+btnClearFocus.addEventListener('click', () => {
+  dismissReferenceFocus(true, true);
+});
+
+statFocus.addEventListener('click', () => {
+  if (activeFocusElements.length === 0) return;
+  activeFocusCursor = (activeFocusCursor + 1) % activeFocusElements.length;
+  const target = activeFocusElements[activeFocusCursor];
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.classList.remove('is-ref-animate');
+  void target.offsetWidth;
+  target.classList.add('is-ref-animate');
+  window.setTimeout(() => target.classList.remove('is-ref-animate'), 1500);
+});
+
 btnResetDemo.addEventListener('click', () => {
   void runUiCommand('reset_demo');
+});
+
+// Clicking anywhere outside text blocks (or directly on a diff card/ghost) dismisses active diff overlays.
+scrollEl.addEventListener('click', (event) => {
+  const selText = window.getSelection()?.toString().trim() ?? '';
+  if (selText.length > 0) return;
+
+  const targetEl = event.target as Element | null;
+  const insideNode = targetEl?.closest('[data-node-id]');
+  const insideDiff = targetEl?.closest('[data-diff-ui], [data-diff-ghost]');
+  if (!insideNode || insideDiff) {
+    dismissActiveDiff();
+    if (!insideNode) {
+      dismissReferenceFocus(true, false);
+      tracker?.clearSelection();
+    }
+  }
 });
 
 btnShareChat.addEventListener('click', async () => {
@@ -454,6 +797,11 @@ btnShareChat.addEventListener('click', async () => {
 });
 
 window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    dismissActiveDiff();
+    dismissReferenceFocus(true, false);
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
     if (event.key.toLowerCase() === 'z' && !event.shiftKey && !btnUndo.disabled) {
       event.preventDefault();
@@ -480,15 +828,56 @@ window.addEventListener('keydown', (event) => {
 async function bootstrap(): Promise<void> {
   tracker = new AttentionTracker(app, scrollEl, bodyEl, {
     onStateChange: (snap) => updateStatusChips(snap),
+    onVersionMismatch: () => {
+      void fetchFullDocument({ playUpdateCue: true, isInitialLoad: false });
+    },
   });
+
+  // Lightweight single-flight fallback sync (500ms) in case host skips ontoolresult.
+  let versionCheckInFlight = false;
+  window.setInterval(() => {
+    if (document.visibilityState !== 'visible' || currentDocVersion === 0 || versionCheckInFlight) {
+      return;
+    }
+    versionCheckInFlight = true;
+    void app
+      .callServerTool({ name: 'app_check_version', arguments: {} })
+      .then((res) => {
+        const sc = res.structuredContent as {
+          docVersion?: number;
+          agentBusy?: boolean;
+          referenceFocus?: ReferenceFocusState;
+        } | undefined;
+        if (typeof sc?.agentBusy === 'boolean') {
+          setAgentBusy(sc.agentBusy);
+        }
+        if (typeof sc?.docVersion === 'number' && sc.docVersion !== currentDocVersion) {
+          return fetchFullDocument({ playUpdateCue: true, isInitialLoad: false });
+        }
+        if (sc?.referenceFocus && sc.referenceFocus.seq > lastAppliedFocusSeq) {
+          if (sc.referenceFocus.nodeIds.length > 0) {
+            playCue('step');
+          }
+          applyReferenceFocus(sc.referenceFocus, true);
+        }
+        return undefined;
+      })
+      .catch(() => {})
+      .finally(() => {
+        versionCheckInFlight = false;
+      });
+  }, 500);
 
   await app.connect();
   applyThemeContext(app.getHostContext());
 
   if (currentDocVersion === 0) {
-    await fetchFullDocument();
+    await fetchFullDocument({ playUpdateCue: false, isInitialLoad: true });
   }
 }
+
+updateDiffToggleButton();
+syncClearDiffButton();
 
 bootstrap().catch((err) => {
   setToast(`Verbindungsfehler: ${err instanceof Error ? err.message : String(err)}`);

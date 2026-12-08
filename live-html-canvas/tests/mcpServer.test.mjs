@@ -37,6 +37,7 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.ok(byName.canvas_read);
     assert.deepEqual(byName.app_update_attention._meta?.ui?.visibility, ['app']);
     assert.deepEqual(byName.app_get_document._meta?.ui?.visibility, ['app']);
+    assert.deepEqual(byName.app_check_version._meta?.ui?.visibility, ['app']);
     assert.deepEqual(byName.app_ui_command._meta?.ui?.visibility, ['app']);
 
     // Check single-file UI resource
@@ -50,12 +51,59 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
     assert.ok(!/<script[^>]+src=/i.test(item.text));
     assert.ok(!/<link[^>]+rel=["']stylesheet["']/i.test(item.text));
+    const stepperCloseIdx = item.text.indexOf('id="btn-redo"');
+    const clearBtnIdx = item.text.indexOf('id="btn-clear-diff"');
+    const toggleDiffIdx = item.text.indexOf('id="btn-toggle-diff"');
+    assert.ok(stepperCloseIdx !== -1 && clearBtnIdx !== -1 && toggleDiffIdx !== -1);
+    assert.ok(stepperCloseIdx < clearBtnIdx && clearBtnIdx < toggleDiffIdx);
+    assert.match(item.text, /<button[^>]*id="btn-clear-diff"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-clear-focus"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="stat-focus"[^>]*\bhidden\b/);
+    assert.match(item.text, /<button[^>]*id="btn-toggle-diff"[^>]*>Diff: Verlauf<\/button>/);
+    assert.ok(!item.text.includes('>Diff: An<'));
 
     // Call canvas_action with {} (manual launch contract)
     const opened = await client.callTool({ name: 'canvas_action', arguments: {} });
     assert.equal(opened.isError, undefined);
     assert.equal(opened.structuredContent.docVersion, 1);
     assert.ok(opened.structuredContent.bodyHtml.includes('data-node-id="p-1"'));
+
+    // Focus & highlight nodes without mutating docVersion or history
+    const focused = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'focus_nodes',
+        nodeIds: ['h1-1', 'p-1'],
+        quotes: ['Live HTML'],
+        reason: 'Antwort-Bezug Test',
+      },
+    });
+    assert.equal(focused.isError, undefined);
+    assert.equal(focused.structuredContent.focusOnly, true);
+    assert.equal(focused.structuredContent.docVersion, 1);
+    assert.equal(focused.structuredContent.historyTotal, 0);
+    assert.deepEqual(focused.structuredContent.referenceFocus.nodeIds, ['h1-1', 'p-1']);
+    assert.deepEqual(focused.structuredContent.referenceFocus.quotes, ['Live HTML']);
+    assert.equal(focused.structuredContent.referenceFocus.label, 'Antwort-Bezug Test');
+    assert.equal(focused.structuredContent.referenceFocus.seq, 1);
+
+    // Polling endpoint exposes latest referenceFocus
+    const verAfterFocus = await client.callTool({
+      name: 'app_check_version',
+      arguments: {},
+    });
+    assert.equal(verAfterFocus.structuredContent.docVersion, 1);
+    assert.equal(verAfterFocus.structuredContent.referenceFocus.seq, 1);
+    assert.deepEqual(verAfterFocus.structuredContent.referenceFocus.nodeIds, ['h1-1', 'p-1']);
+
+    // Clear focus via UI command
+    const clearedFocus = await client.callTool({
+      name: 'app_ui_command',
+      arguments: { command: 'clear_focus' },
+    });
+    assert.equal(clearedFocus.structuredContent.focusOnly, true);
+    assert.equal(clearedFocus.structuredContent.referenceFocus.seq, 2);
+    assert.deepEqual(clearedFocus.structuredContent.referenceFocus.nodeIds, []);
 
     // Replace node p-1
     const patched = await client.callTool({

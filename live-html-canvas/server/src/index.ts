@@ -17,6 +17,46 @@ export { DomStore } from './domStore.js';
 export const APP_URI = 'ui://live-html-canvas/browser.html';
 const MAX_INLINE_HTML_BYTES = 350_000;
 
+export interface ReferenceFocusState {
+  seq: number;
+  nodeIds: string[];
+  quotes?: string[];
+  label?: string;
+  updatedAt: number;
+}
+
+function readReferenceFocus(dataDir: string): ReferenceFocusState {
+  try {
+    const focusPath = path.join(dataDir, 'reference_focus.json');
+    if (!fs.existsSync(focusPath)) {
+      return { seq: 0, nodeIds: [], updatedAt: 0 };
+    }
+    const raw = JSON.parse(fs.readFileSync(focusPath, 'utf8')) as Partial<ReferenceFocusState>;
+    return {
+      seq: typeof raw.seq === 'number' ? raw.seq : 0,
+      nodeIds: Array.isArray(raw.nodeIds) ? raw.nodeIds.filter((id): id is string => typeof id === 'string') : [],
+      quotes: Array.isArray(raw.quotes) ? raw.quotes.filter((q): q is string => typeof q === 'string' && q.trim().length > 0) : undefined,
+      label: typeof raw.label === 'string' && raw.label.trim().length > 0 ? raw.label : undefined,
+      updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
+    };
+  } catch {
+    return { seq: 0, nodeIds: [], updatedAt: 0 };
+  }
+}
+
+function writeReferenceFocus(dataDir: string, next: ReferenceFocusState): ReferenceFocusState {
+  try {
+    const focusPath = path.join(dataDir, 'reference_focus.json');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmpPath = `${focusPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(next), 'utf8');
+    fs.renameSync(tmpPath, focusPath);
+  } catch {
+    // Ignore focus state write errors.
+  }
+  return next;
+}
+
 function resolveDataDir(argv: string[]): string {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -59,6 +99,7 @@ function readAppHtml(): string {
 function buildCanvasPayload(
   result: MutationResult,
   attentionMode: 'delta' | 'pure-pointer',
+  referenceFocus?: ReferenceFocusState,
 ) {
   const { state, affectedIds, diff, summary } = result;
   const htmlBytes = Buffer.byteLength(state.bodyHtml, 'utf8');
@@ -82,6 +123,7 @@ function buildCanvasPayload(
       diff,
       reason: summary,
       attentionMode,
+      referenceFocus,
     },
   };
 }
@@ -91,6 +133,32 @@ function errorResult(message: string) {
     isError: true,
     content: [{ type: 'text' as const, text: message }],
   };
+}
+
+function readAgentBusy(dataDir: string): boolean {
+  try {
+    const statusPath = path.join(dataDir, 'agent_status.json');
+    if (!fs.existsSync(statusPath)) return false;
+    const raw = JSON.parse(fs.readFileSync(statusPath, 'utf8')) as { busy?: boolean; since?: number };
+    if (!raw?.busy) return false;
+    // Expire stale busy flag after 90s in case a turn aborted before Stop hook ran.
+    if (typeof raw.since === 'number' && Date.now() - raw.since > 90_000) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writeAgentBusy(dataDir: string, busy: boolean): void {
+  try {
+    const statusPath = path.join(dataDir, 'agent_status.json');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmpPath = `${statusPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify({ busy, since: Date.now() }), 'utf8');
+    fs.renameSync(tmpPath, statusPath);
+  } catch {
+    // Ignore status file write errors.
+  }
 }
 
 export function createCanvasServer(dataDir: string): {
@@ -140,15 +208,18 @@ export function createCanvasServer(dataDir: string): {
     {
       title: 'Live HTML Canvas',
       description:
-        'Öffnet, lädt oder bearbeitet das HTML-Dokument im Side Panel in-place (open, load_html, load_file, save_file, replace_node, insert_after, insert_before, delete_node, undo, redo, reset_demo).',
+        'Öffnet, lädt, fokussiert oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, load_html, load_file, save_file, replace_node, batch_replace, insert_after, insert_before, delete_node, undo, redo, reset_demo).',
       inputSchema: {
         action: z
           .enum([
             'open',
+            'focus_nodes',
+            'clear_focus',
             'load_html',
             'load_file',
             'save_file',
             'replace_node',
+            'batch_replace',
             'insert_after',
             'insert_before',
             'delete_node',
@@ -161,11 +232,24 @@ export function createCanvasServer(dataDir: string): {
         nodeId: z
           .string()
           .optional()
-          .describe('Ziel-Knoten-ID (data-node-id, z. B. "p-4") für Node-Patches.'),
+          .describe('Ziel-Knoten-ID (data-node-id, z. B. "p-4") für Node-Patches oder focus_nodes.'),
         nodeIds: z
           .array(z.string())
           .optional()
-          .describe('Mehrere Knoten-IDs für gebündeltes delete_node in einem Schritt.'),
+          .describe('Mehrere Knoten-IDs für gebündeltes delete_node oder focus_nodes.'),
+        quotes: z
+          .array(z.string())
+          .optional()
+          .describe('Optionale kurze Textpassagen innerhalb der fokussierten Knoten für zusätzliche Inline-Markierung bei focus_nodes.'),
+        patches: z
+          .array(
+            z.object({
+              nodeId: z.string(),
+              html: z.string(),
+            }),
+          )
+          .optional()
+          .describe('Mehrere { nodeId, html }-Patches für batch_replace in einem einzigen Aufruf.'),
         html: z
           .string()
           .optional()
@@ -195,6 +279,94 @@ export function createCanvasServer(dataDir: string): {
     async (args) => {
       const action = args.action ?? 'open';
       try {
+        if (action === 'focus_nodes') {
+          const state = domStore.getState();
+          const requestedIds = [
+            ...(args.nodeIds ?? []),
+            ...(args.nodeId ? [args.nodeId] : []),
+          ];
+          const uniqueValidIds: string[] = [];
+          const seen = new Set<string>();
+          for (const id of requestedIds) {
+            const trimmed = id.trim();
+            if (!trimmed || seen.has(trimmed)) continue;
+            if (state.nodesById[trimmed]) {
+              seen.add(trimmed);
+              uniqueValidIds.push(trimmed);
+            }
+          }
+          if (uniqueValidIds.length === 0) {
+            return errorResult(
+              requestedIds.length === 0
+                ? 'Für focus_nodes ist "nodeId" oder "nodeIds" erforderlich.'
+                : `Keine der angegebenen Knoten-IDs gefunden: ${requestedIds.join(', ')}`,
+            );
+          }
+          const prevFocus = readReferenceFocus(dataDir);
+          const quotes = args.quotes
+            ?.map((q) => q.trim())
+            .filter((q) => q.length > 0);
+          const nextFocus = writeReferenceFocus(dataDir, {
+            seq: prevFocus.seq + 1,
+            nodeIds: uniqueValidIds,
+            quotes: quotes && quotes.length > 0 ? quotes : undefined,
+            label: args.reason?.trim() || undefined,
+            updatedAt: Date.now(),
+          });
+          const summary =
+            args.reason?.trim() ||
+            `Fokussiert und hervorgehoben: ${uniqueValidIds.join(', ')}.`;
+          const att = attentionStore.syncDocVersion(state.docVersion);
+          writeAgentBusy(dataDir, false);
+          return {
+            content: [{ type: 'text' as const, text: summary }],
+            structuredContent: {
+              focusOnly: true,
+              docVersion: state.docVersion,
+              title: state.title,
+              sourceFile: state.sourceFile,
+              canUndo: state.canUndo,
+              canRedo: state.canRedo,
+              historyIndex: state.historyIndex,
+              historyTotal: state.historyTotal,
+              maxHistory: MAX_HISTORY,
+              reason: summary,
+              attentionMode: att.mode,
+              referenceFocus: nextFocus,
+            },
+          };
+        }
+
+        if (action === 'clear_focus') {
+          const state = domStore.getState();
+          const prevFocus = readReferenceFocus(dataDir);
+          const nextFocus = writeReferenceFocus(dataDir, {
+            seq: prevFocus.seq + 1,
+            nodeIds: [],
+            updatedAt: Date.now(),
+          });
+          const summary = 'Text-Fokus aufgehoben.';
+          const att = attentionStore.syncDocVersion(state.docVersion);
+          writeAgentBusy(dataDir, false);
+          return {
+            content: [{ type: 'text' as const, text: summary }],
+            structuredContent: {
+              focusOnly: true,
+              docVersion: state.docVersion,
+              title: state.title,
+              sourceFile: state.sourceFile,
+              canUndo: state.canUndo,
+              canRedo: state.canRedo,
+              historyIndex: state.historyIndex,
+              historyTotal: state.historyTotal,
+              maxHistory: MAX_HISTORY,
+              reason: summary,
+              attentionMode: att.mode,
+              referenceFocus: nextFocus,
+            },
+          };
+        }
+
         let mutation: MutationResult;
         switch (action) {
           case 'open':
@@ -223,6 +395,12 @@ export function createCanvasServer(dataDir: string): {
               return errorResult('Für replace_node sind "nodeId" und "html" erforderlich.');
             }
             mutation = domStore.replaceNode(args.nodeId, args.html, args.reason);
+            break;
+          case 'batch_replace':
+            if (!args.patches || args.patches.length === 0) {
+              return errorResult('Für batch_replace ist "patches" erforderlich.');
+            }
+            mutation = domStore.batchReplace(args.patches, args.reason);
             break;
           case 'insert_after':
             if (!args.nodeId || !args.html) {
@@ -262,7 +440,18 @@ export function createCanvasServer(dataDir: string): {
         }
 
         const att = attentionStore.syncDocVersion(mutation.state.docVersion);
-        return buildCanvasPayload(mutation, att.mode);
+        let referenceFocus = readReferenceFocus(dataDir);
+        if (action !== 'open' && action !== 'save_file' && referenceFocus.nodeIds.length > 0) {
+          referenceFocus = writeReferenceFocus(dataDir, {
+            seq: referenceFocus.seq + 1,
+            nodeIds: [],
+            updatedAt: Date.now(),
+          });
+        }
+        if (action !== 'open') {
+          writeAgentBusy(dataDir, false);
+        }
+        return buildCanvasPayload(mutation, att.mode, referenceFocus);
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -329,6 +518,7 @@ export function createCanvasServer(dataDir: string): {
             z.object({
               nodeId: z.string(),
               at: z.number(),
+              dwellMs: z.number().optional(),
             }),
           )
           .optional(),
@@ -382,6 +572,12 @@ export function createCanvasServer(dataDir: string): {
     async () => {
       const state = domStore.getState();
       const att = attentionStore.syncDocVersion(state.docVersion);
+      const lastDiff = state.lastDiff ?? null;
+      const highlightIds = lastDiff
+        ? lastDiff.addedIds.length > 0
+          ? lastDiff.addedIds
+          : lastDiff.modifiedNodes.map((m) => m.id)
+        : [];
       return {
         content: [{ type: 'text' as const, text: `Revision ${state.docVersion}` }],
         structuredContent: {
@@ -395,10 +591,39 @@ export function createCanvasServer(dataDir: string): {
           historyIndex: state.historyIndex,
           historyTotal: state.historyTotal,
           maxHistory: MAX_HISTORY,
-          highlightIds: [],
-          diff: null,
-          reason: `Dokument geladen (Revision ${state.docVersion}).`,
+          highlightIds,
+          diff: lastDiff,
+          reason: lastDiff?.summary ?? `Dokument geladen (Revision ${state.docVersion}).`,
           attentionMode: att.mode,
+          referenceFocus: readReferenceFocus(dataDir),
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
+    'app_check_version',
+    {
+      title: 'Check Canvas Version',
+      description: 'Lightweight app-only read check returning the current server docVersion and referenceFocus.',
+      inputSchema: {},
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async () => {
+      const state = domStore.getState();
+      const agentBusy = readAgentBusy(dataDir);
+      const referenceFocus = readReferenceFocus(dataDir);
+      return {
+        content: [{ type: 'text' as const, text: String(state.docVersion) }],
+        structuredContent: {
+          docVersion: state.docVersion,
+          agentBusy,
+          referenceFocus,
         },
       };
     },
@@ -409,9 +634,9 @@ export function createCanvasServer(dataDir: string): {
     'app_ui_command',
     {
       title: 'Canvas UI Command',
-      description: 'App-only endpoint for toolbar actions (undo, redo, set_mode, reload_file, save_file, reset_demo).',
+      description: 'App-only endpoint for toolbar actions (undo, redo, set_mode, reload_file, save_file, reset_demo, clear_focus).',
       inputSchema: {
-        command: z.enum(['undo', 'redo', 'set_mode', 'reload_file', 'save_file', 'reset_demo']),
+        command: z.enum(['undo', 'redo', 'set_mode', 'reload_file', 'save_file', 'reset_demo', 'clear_focus']),
         mode: z.enum(['delta', 'pure-pointer']).optional(),
       },
       _meta: {
@@ -456,10 +681,38 @@ export function createCanvasServer(dataDir: string): {
           case 'reset_demo':
             mutation = domStore.resetDemo();
             break;
+          case 'clear_focus': {
+            const state = domStore.getState();
+            const prevFocus = readReferenceFocus(dataDir);
+            const nextFocus = writeReferenceFocus(dataDir, {
+              seq: prevFocus.seq + 1,
+              nodeIds: [],
+              updatedAt: Date.now(),
+            });
+            const att = attentionStore.syncDocVersion(state.docVersion);
+            return {
+              content: [{ type: 'text' as const, text: 'Text-Fokus aufgehoben.' }],
+              structuredContent: {
+                focusOnly: true,
+                docVersion: state.docVersion,
+                title: state.title,
+                sourceFile: state.sourceFile,
+                canUndo: state.canUndo,
+                canRedo: state.canRedo,
+                historyIndex: state.historyIndex,
+                historyTotal: state.historyTotal,
+                maxHistory: MAX_HISTORY,
+                reason: 'Text-Fokus aufgehoben.',
+                attentionMode: mode || att.mode,
+                referenceFocus: nextFocus,
+              },
+            };
+          }
         }
 
         const att = attentionStore.syncDocVersion(mutation.state.docVersion);
-        return buildCanvasPayload(mutation, mode || att.mode);
+        const referenceFocus = readReferenceFocus(dataDir);
+        return buildCanvasPayload(mutation, mode || att.mode, referenceFocus);
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

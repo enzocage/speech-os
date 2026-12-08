@@ -11,7 +11,10 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
 
 1. **`canvas_action`** (Primary `aux_pane` tool — always updates the open Side Panel in place):
    - `action: "open"` (default when called with `{}`): Opens or refreshes the Live HTML Canvas side panel.
+   - `action: "focus_nodes"` (`nodeId` or `nodeIds`, optional `quotes`, optional `reason`): Highlights the referenced nodes (and optional inline `quotes`) without modifying the document or undo history, and smoothly scrolls the viewport so the user sees exactly which passages the answer refers to.
+   - `action: "clear_focus"`: Clears any active answer-reference highlight in the canvas.
    - `action: "replace_node"` (`nodeId`, `html`, optional `reason`): Replaces the addressed node (`data-node-id`) cleanly. Preserve the same tag when revising a paragraph (`<p>...</p>`) or heading (`<h2>...</h2>`), or supply valid semantic HTML blocks.
+   - `action: "batch_replace"` (`patches: [{ nodeId, html }, ...]`, optional `reason`): Applies multiple node replacements in one atomic undoable call (ideal for multi-target `trail` commands).
    - `action: "insert_after"` / `"insert_before"` (`nodeId`, `html`, optional `reason`): Inserts one or more HTML blocks relative to `nodeId`.
    - `action: "delete_node"` (`nodeId` or `nodeIds`, optional `reason`): Removes one or multiple block nodes in a single undoable step.
    - `action: "undo"` / `"redo"`: Steps backward/forward through up to 100 persisted revisions with visual diff highlights.
@@ -36,6 +39,12 @@ Use this skill whenever the user wants to open, inspect, revise, restructure, lo
 5. Call `canvas_action(action="replace_node", nodeId=..., html=..., reason=...)`.
 6. Confirm briefly in plain spoken prose without reading raw HTML tags aloud.
 
-### B. Answer "Was steht in meinem sichtbaren Ausschnitt?"
+### B. Answer Content Questions about the HTML Document
+1. Locate the relevant nodes from `<canvas_focus>` or via `canvas_read(mode="search" | "outline" | "nodes")`.
+2. Call `canvas_action(action="focus_nodes", nodeIds=[...], quotes=[...], reason="...")` so the Live HTML Canvas highlights the exact referenced passages and scrolls the viewport into focus.
+3. Answer the user concisely in plain spoken language.
+
+### C. Answer "Was steht in meinem sichtbaren Ausschnitt?"
 1. Extract the visible IDs from `<canvas_focus view="...[id1..idN]">` or ask `canvas_read(mode="nodes", nodeIds=[...])` for those visible blocks.
-2. Summarize the content concisely in plain spoken language so it also becomes available in the conversation history for follow-up questions.
+2. Optionally highlight the referenced blocks via `canvas_action(action="focus_nodes", nodeIds=[...], reason="Sichtbarer Ausschnitt")`.
+3. Summarize the content concisely in plain spoken language so it also becomes available in the conversation history for follow-up questions.

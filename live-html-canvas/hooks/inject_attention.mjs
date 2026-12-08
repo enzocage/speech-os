@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000;
 const HOVER_RECENT_WINDOW_MS = 8000;
+const TRAIL_WINDOW_MS = 20000;
+const TRAIL_MIN_DWELL_MS = 250;
 const MAX_SNIPPET_CHARS = 1200;
 
 function writeOut(obj) {
@@ -32,7 +34,7 @@ function writeJsonSafe(filePath, data) {
     fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf8');
     fs.renameSync(tmpPath, filePath);
   } catch {
-    // Scratch state failure must never break the hook.
+    // State writes must never break the hook.
   }
 }
 
@@ -101,6 +103,22 @@ async function main() {
     return failOpen();
   }
 
+  // Signal to the Side Panel UI that the agent has started working on this turn.
+  writeJsonSafe(path.join(pluginDataDir, 'agent_status.json'), {
+    busy: true,
+    since: now,
+  });
+
+  const docState = readJsonSafe(path.join(pluginDataDir, 'state.json'));
+  const domOrderMap = new Map();
+  if (docState && Array.isArray(docState.outline)) {
+    docState.outline.forEach((item, idx) => {
+      if (item && typeof item.id === 'string') {
+        domOrderMap.set(item.id, idx + 1);
+      }
+    });
+  }
+
   const selected = Array.isArray(att.selectedNodeIds) ? att.selectedNodeIds : [];
   const effectiveHover =
     att.hoveredNodeId ||
@@ -115,8 +133,18 @@ async function main() {
   const rangeStr = rangeObj ? `${rangeObj.nodeId}:${rangeObj.start}-${rangeObj.end}` : '';
 
   const recentTrail = Array.isArray(att.hoverTrail)
-    ? att.hoverTrail.filter((e) => e && typeof e.nodeId === 'string' && typeof e.at === 'number' && now - e.at <= 15000)
+    ? att.hoverTrail.filter((e) => {
+        if (!e || typeof e.nodeId !== 'string' || typeof e.at !== 'number') return false;
+        if (now - e.at > TRAIL_WINDOW_MS) return false;
+        const dwellOk = typeof e.dwellMs === 'number' ? e.dwellMs >= TRAIL_MIN_DWELL_MS : true;
+        return dwellOk || e.nodeId === effectiveHover;
+      })
     : [];
+
+  const formatNodePos = (id) => {
+    const pos = domOrderMap.get(id);
+    return pos ? `#${pos}` : '';
+  };
 
   const attrs = [
     `v="${xmlAttrEscape(att.docVersion ?? 1)}"`,
@@ -126,8 +154,13 @@ async function main() {
   if (recentTrail.length >= 2) {
     const trailStr = recentTrail
       .slice(-4)
-      .map((e) => `${e.nodeId}(-${((now - e.at) / 1000).toFixed(1)}s)`)
-      .join(' -> ');
+      .map((e) => {
+        const pos = formatNodePos(e.nodeId);
+        const dwell = typeof e.dwellMs === 'number' ? `${(e.dwellMs / 1000).toFixed(1)}s` : '';
+        const meta = [pos, dwell].filter(Boolean).join(', ');
+        return meta ? `${e.nodeId}(${meta})` : e.nodeId;
+      })
+      .join(' → ');
     attrs.push(`trail="${xmlAttrEscape(trailStr)}"`);
   }
   if (selected.length > 0) attrs.push(`sel="${xmlAttrEscape(selected.join(','))}"`);
@@ -178,7 +211,6 @@ async function main() {
     });
   }
 
-  const docState = readJsonSafe(path.join(pluginDataDir, 'state.json'));
   const lines = [];
 
   if (docState && docState.nodesById) {
@@ -198,8 +230,10 @@ async function main() {
         : effectiveHover === id
           ? 'hover'
           : 'focus';
+      const pos = formatNodePos(id);
+      const label = pos ? `${roleTag} ${id} ${pos}` : `${roleTag} ${id}`;
       const snippet = truncateText(rec.outerHtml, remainingBudget);
-      lines.push(`[${roleTag} ${id}] ${snippet}`);
+      lines.push(`[${label}] ${snippet}`);
       remainingBudget -= snippet.length;
     }
 

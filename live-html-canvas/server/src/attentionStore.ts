@@ -12,6 +12,7 @@ export interface TextRangePointer {
 export interface HoverTrailEntry {
   nodeId: string;
   at: number;
+  dwellMs?: number;
 }
 
 export interface AttentionState {
@@ -132,8 +133,12 @@ export class AttentionStore {
       const obj = item as Record<string, unknown>;
       const nodeId = sanitizeId(obj.nodeId);
       const at = typeof obj.at === 'number' && Number.isFinite(obj.at) ? obj.at : 0;
+      const dwellMs =
+        typeof obj.dwellMs === 'number' && Number.isFinite(obj.dwellMs)
+          ? Math.max(0, Math.round(obj.dwellMs))
+          : undefined;
       if (nodeId && at > 0) {
-        out.push({ nodeId, at });
+        out.push(dwellMs !== undefined ? { nodeId, at, dwellMs } : { nodeId, at });
         if (out.length >= 8) break;
       }
     }

@@ -15,6 +15,7 @@ const COPY_ITEMS = [
   path.join('rules', 'AGENTS.md'),
   path.join('skills', 'live-html-editor', 'SKILL.md'),
   path.join('hooks', 'inject_attention.mjs'),
+  path.join('hooks', 'clear_busy.mjs'),
   path.join('server', 'dist', 'server.cjs'),
   path.join('app', 'dist', 'index.html'),
 ];

@@ -11,6 +11,7 @@ export interface TextRangePointer {
 export interface HoverTrailEntry {
   nodeId: string;
   at: number;
+  dwellMs: number;
 }
 
 export interface AttentionSnapshot {
@@ -30,10 +31,13 @@ export interface AttentionSnapshot {
 
 export interface AttentionTrackerCallbacks {
   onStateChange?: (state: AttentionSnapshot) => void;
+  onVersionMismatch?: (serverDocVersion: number) => void;
 }
 
 const HEADING_TAGS = new Set(['H1', 'H2', 'H3']);
-const HOVER_DWELL_MS = 80;
+const HOVER_DWELL_MS = 100;
+const TRAIL_MIN_DWELL_MS = 250;
+const TRAIL_WINDOW_MS = 20000;
 const HOVER_HISTORY_MS = 8000;
 const DEBOUNCE_SCROLL_HOVER_MS = 40;
 
@@ -48,6 +52,7 @@ export class AttentionTracker {
   private recentHoveredNodeId: string | null = null;
   private recentHoveredAt: number | null = null;
   private hoverTrail: HoverTrailEntry[] = [];
+  private hoverEnteredAt: number | null = null;
   private selectedNodeIds: string[] = [];
   private textRange: TextRangePointer | null = null;
 
@@ -142,7 +147,7 @@ export class AttentionTracker {
         ? { id: this.recentHoveredNodeId, at: this.recentHoveredAt }
         : { id: null, at: null };
 
-    const recentTrail = this.hoverTrail.filter((entry) => now - entry.at <= 15000);
+    const recentTrail = this.hoverTrail.filter((entry) => now - entry.at <= TRAIL_WINDOW_MS);
     return {
       docVersion: this.docVersion,
       scrollPercent: this.scrollPercent,
@@ -257,25 +262,46 @@ export class AttentionTracker {
 
       this.hoverDwellTimer = window.setTimeout(() => {
         this.hoverDwellTimer = null;
+        const ts = Date.now();
+        this.finalizeActiveHoverDwell(ts);
+
         this.hoveredNodeId = this.pendingHoverId;
         if (this.hoveredNodeId) {
-          const ts = Date.now();
+          this.hoverEnteredAt = ts;
           this.recentHoveredNodeId = this.hoveredNodeId;
           this.recentHoveredAt = ts;
-          const trimmed = this.hoverTrail.filter((entry) => ts - entry.at <= 15000);
+          const trimmed = this.hoverTrail.filter((entry) => ts - entry.at <= TRAIL_WINDOW_MS);
           const last = trimmed[trimmed.length - 1];
           if (!last || last.nodeId !== this.hoveredNodeId) {
-            trimmed.push({ nodeId: this.hoveredNodeId, at: ts });
+            trimmed.push({ nodeId: this.hoveredNodeId, at: ts, dwellMs: HOVER_DWELL_MS });
           } else {
             last.at = ts;
           }
           this.hoverTrail = trimmed.slice(-8);
+        } else {
+          this.hoverEnteredAt = null;
         }
         this.emitUiState();
         this.scheduleFlush(false);
       }, HOVER_DWELL_MS);
     });
   };
+
+  private finalizeActiveHoverDwell(now: number): void {
+    if (!this.hoveredNodeId || !this.hoverEnteredAt) return;
+    const totalDwell = Math.max(HOVER_DWELL_MS, now - this.hoverEnteredAt);
+    const last = this.hoverTrail[this.hoverTrail.length - 1];
+    if (last && last.nodeId === this.hoveredNodeId) {
+      if (totalDwell < TRAIL_MIN_DWELL_MS) {
+        // Drop brief transit sweeps across neighboring nodes.
+        this.hoverTrail.pop();
+      } else {
+        last.dwellMs = totalDwell;
+        last.at = now;
+      }
+    }
+    this.hoverEnteredAt = null;
+  }
 
   private handlePointerLeave = (): void => {
     if (this.hoverDwellTimer !== null) {
@@ -285,8 +311,10 @@ export class AttentionTracker {
     this.pendingHoverId = null;
     this.applyHoverVisual(null);
     if (this.hoveredNodeId !== null) {
+      const ts = Date.now();
+      this.finalizeActiveHoverDwell(ts);
       this.recentHoveredNodeId = this.hoveredNodeId;
-      this.recentHoveredAt = Date.now();
+      this.recentHoveredAt = ts;
       this.hoveredNodeId = null;
       this.emitUiState();
       this.scheduleFlush(true);
@@ -479,10 +507,14 @@ export class AttentionTracker {
     this.inFlight = true;
     try {
       this.lastSentKey = key;
-      await this.app.callServerTool({
+      const res = await this.app.callServerTool({
         name: 'app_update_attention',
         arguments: snap as unknown as Record<string, unknown>,
       });
+      const serverVersion = (res.structuredContent as { docVersion?: number } | undefined)?.docVersion;
+      if (typeof serverVersion === 'number' && serverVersion !== this.docVersion) {
+        this.callbacks.onVersionMismatch?.(serverVersion);
+      }
       await this.syncHostModelContext(snap);
     } catch {
       // Keep UI responsive even if host temporarily rejects while closing.
