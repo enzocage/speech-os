@@ -976,7 +976,7 @@ export function createCanvasServer(dataDir: string): {
     'app_ui_command',
     {
       title: 'Canvas UI Command',
-      description: 'App-only endpoint for toolbar actions (undo, redo, restore_version, set_mode, rebirth_document, switch_generation, get_generation_doc, load_html, load_file, load_file_dialog, reload_file, save_file, save_file_dialog, export_html, stage_drive_export, replace_text, reset_demo, clear_focus).',
+      description: 'App-only endpoint for toolbar actions (undo, redo, restore_version, set_mode, rebirth_document, switch_generation, get_generation_doc, save_inline_edit, load_html, load_file, load_file_dialog, reload_file, save_file, save_file_dialog, export_html, stage_drive_export, replace_text, reset_demo, clear_focus).',
       inputSchema: {
         command: z.enum([
           'undo',
@@ -986,6 +986,7 @@ export function createCanvasServer(dataDir: string): {
           'rebirth_document',
           'switch_generation',
           'get_generation_doc',
+          'save_inline_edit',
           'load_html',
           'load_file',
           'load_file_dialog',
@@ -1077,6 +1078,11 @@ export function createCanvasServer(dataDir: string): {
                 docVersion: genState.docVersion,
               },
             };
+          }
+          case 'save_inline_edit': {
+            if (!args.html) return errorResult('Parameter "html" fehlt für save_inline_edit.');
+            mutation = domStore.applyInlineEdit(args.html);
+            break;
           }
           case 'load_html': {
             if (!args.html) return errorResult('Parameter "html" fehlt für load_html.');

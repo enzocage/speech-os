@@ -270,6 +270,7 @@ export class AttentionTracker {
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
+    if (this.bodyEl.isContentEditable) return;
     if (this.rafPending) return;
     this.rafPending = true;
     window.requestAnimationFrame(() => {
@@ -350,6 +351,7 @@ export class AttentionTracker {
   };
 
   private handleClick = (event: MouseEvent): void => {
+    if (this.bodyEl.isContentEditable) return;
     const targetEl = event.target as Element | null;
     if (targetEl?.closest('[data-diff-ui], [data-diff-ghost], summary, [data-collapsible-toggle], [data-module-collapse-ui]')) return;
 

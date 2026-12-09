@@ -65,6 +65,19 @@
         <div id="evolution-chain-list" class="evolution-chain-list" role="tablist" aria-label="Dokument-Generationen"></div>
         <button id="btn-rebirth-dialog" type="button" class="btn btn-accent evolution-action-btn" hidden title="Frage-Antwort-Dialog mit Gemini Live starten, um diese Generation rund um deine Kernerkenntnisse neu aufzubauen">💬 Rebirth-Dialog starten</button>
       </div>
+      <div id="inline-edit-bar" class="inline-edit-bar" hidden role="region" aria-label="Direkte Textbearbeitung">
+        <span class="inline-edit-badge">✎ Textbearbeitung aktiv</span>
+        <div class="inline-edit-fmt" role="group" aria-label="Textformatierung">
+          <button id="btn-fmt-bold" type="button" class="btn btn-icon inline-fmt-btn" title="Fett (Strg+B)"><strong>B</strong></button>
+          <button id="btn-fmt-italic" type="button" class="btn btn-icon inline-fmt-btn" title="Kursiv (Strg+I)"><em>I</em></button>
+          <button id="btn-fmt-underline" type="button" class="btn btn-icon inline-fmt-btn" title="Unterstrichen (Strg+U)"><u>U</u></button>
+        </div>
+        <span class="inline-edit-hint">Frei bearbeiten wie in Word · Klick außerhalb oder Strg+Enter übernimmt</span>
+        <div class="inline-edit-actions">
+          <button id="btn-inline-edit-save" type="button" class="btn btn-accent" title="Änderungen übernehmen (Strg+Enter)">✓ Übernehmen</button>
+          <button id="btn-inline-edit-cancel" type="button" class="btn btn-subtle" title="Änderungen verwerfen (Esc)">Abbrechen</button>
+        </div>
+      </div>
       <div id="rebirth-bar" class="search-bar rebirth-bar" hidden aria-label="Rebirth: Neue Dokument-Generation starten">
         <div class="search-row">
           <input id="rebirth-goal-input" type="text" class="search-input" placeholder="Optionaler Fokus / Kernerkenntnis für die neue Generation (leer = frei im Frage-Antwort-Dialog erarbeiten)" autocomplete="off" />
@@ -150,6 +163,7 @@
             <h3>1. Sprach- &amp; Chat-Fokus (ID-Pointer)</h3>
             <ul>
               <li><strong>Markierung (höchste Priorität):</strong> Klicke einen Absatz an oder markiere eine Textspanne — der Agent bearbeitet genau diesen Bereich.</li>
+              <li><strong>Direkt bearbeiten (wie in Word):</strong> <strong>Doppelklick</strong> auf eine beliebige Textstelle macht das Dokument direkt editierbar (inkl. <code>Strg+B</code>/<code>I</code>/<code>U</code>). Ein Klick außerhalb oder <code>Strg+Enter</code> übernimmt die Änderung in die Historie, <code>Esc</code> bricht ab.</li>
               <li><strong>Mauszeiger &amp; Trail:</strong> Zeige einfach mit der Maus auf einen oder mehrere Absätze, während du sprichst („ändere das hier und streiche das darunter“).</li>
               <li><strong>Sichtbarer Ausschnitt:</strong> Ohne Markierung oder Zeiger bezieht sich der Agent auf die aktuell im Viewport sichtbaren Blöcke.</li>
             </ul>

@@ -1225,6 +1225,7 @@ export class DomStore {
   }
 
   loadHtml(inputHtml: string, title?: string, sourceFile?: string | null): MutationResult {
+    this.syncFromDiskIfChanged();
     const trimmed = inputHtml.trim();
     if (!trimmed) {
       throw new Error('Das übergebene HTML ist leer.');
@@ -1266,6 +1267,52 @@ export class DomStore {
     return {
       state: this.state,
       affectedIds: this.state.outline.slice(0, 3).map((item) => item.id),
+      diff,
+      summary,
+    };
+  }
+
+  applyInlineEdit(rawBodyHtml: string, reason?: string): MutationResult {
+    this.syncFromDiskIfChanged();
+    const trimmed = rawBodyHtml.trim();
+    if (!trimmed) {
+      throw new Error('Der bearbeitete Dokumentinhalt darf nicht leer sein.');
+    }
+
+    const prevState = this.state;
+    const candidate = this.buildNormalizedState(
+      trimmed,
+      prevState.title,
+      prevState.sourceFile,
+      prevState.docVersion + 1,
+    );
+    candidate.driveFileId = prevState.driveFileId ?? null;
+    candidate.driveFileName = prevState.driveFileName ?? null;
+
+    if (candidate.bodyHtml === prevState.bodyHtml) {
+      return {
+        state: prevState,
+        affectedIds: [],
+        diff: null,
+        summary: 'Keine Textänderung erkannt.',
+      };
+    }
+
+    this.pushUndoSnapshot();
+    this.state = candidate;
+    const summary =
+      reason?.trim() ||
+      `Direkt im Canvas bearbeitet (Revision ${this.state.docVersion}).`;
+    const diff = computeTransitionDiff(prevState, this.state, 'edit', summary);
+    const affectedIds =
+      diff.modifiedNodes.length > 0
+        ? diff.modifiedNodes.map((m) => m.id)
+        : diff.addedIds;
+    this.persist(diff);
+
+    return {
+      state: this.state,
+      affectedIds,
       diff,
       summary,
     };
@@ -1548,6 +1595,7 @@ export class DomStore {
   }
 
   replaceNode(nodeId: string, html: string, reason?: string): MutationResult {
+    this.syncFromDiskIfChanged();
     const docFrag = parseFragment(this.state.bodyHtml);
     const location = findNodeLocation(docFrag, nodeId);
     if (!location) {
@@ -1643,6 +1691,7 @@ export class DomStore {
   }
 
   insertRelative(nodeId: string, position: 'before' | 'after', html: string, reason?: string): MutationResult {
+    this.syncFromDiskIfChanged();
     const docFrag = parseFragment(this.state.bodyHtml);
     const location = findNodeLocation(docFrag, nodeId);
     if (!location) {
@@ -1697,6 +1746,7 @@ export class DomStore {
   }
 
   deleteNodes(nodeIds: string[], reason?: string): MutationResult {
+    this.syncFromDiskIfChanged();
     const uniqueIds = Array.from(new Set(nodeIds.filter((id) => Boolean(id))));
     if (uniqueIds.length === 0) {
       throw new Error('Mindestens eine Knoten-ID ist zum Löschen erforderlich.');

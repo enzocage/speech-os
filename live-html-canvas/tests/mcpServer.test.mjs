@@ -80,6 +80,7 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.match(item.text, /<button[^>]*id="btn-split-toggle"[^>]*\bhidden\b[^>]*>◫ Splitscreen<\/button>/);
     assert.match(item.text, /<section[^>]*id="split-ref-pane"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="evolution-bar"[^>]*\bhidden\b/);
+    assert.match(item.text, /<div[^>]*id="inline-edit-bar"[^>]*\bhidden\b/);
     assert.match(item.text, /<nav[^>]*id="toc-sidebar"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="toc-resizer"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="search-bar"[^>]*\bhidden\b/);
@@ -409,6 +410,18 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(switchedBack.isError, undefined);
     assert.equal(switchedBack.structuredContent.generation, 1);
     assert.ok(switchedBack.structuredContent.bodyHtml.includes('GAMMA Beta OMEGA'));
+
+    // Inline Word-style edit via app_ui_command save_inline_edit preserves title & creates undoable step
+    const inlineEdited = await client.callTool({
+      name: 'app_ui_command',
+      arguments: {
+        command: 'save_inline_edit',
+        html: '<p data-node-id="p-1">Direkt per Doppelklick bearbeitet.</p><p data-node-id="p-2">Noch ein GAMMA hier.</p>',
+      },
+    });
+    assert.equal(inlineEdited.isError, undefined);
+    assert.ok(inlineEdited.structuredContent.bodyHtml.includes('Direkt per Doppelklick bearbeitet.'));
+    assert.equal(inlineEdited.structuredContent.canUndo, true);
   } finally {
     await client.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

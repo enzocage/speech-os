@@ -192,6 +192,12 @@ const btnSplitToggle = document.getElementById('btn-split-toggle') as HTMLButton
 const evolutionBarEl = document.getElementById('evolution-bar')!;
 const evolutionChainListEl = document.getElementById('evolution-chain-list')!;
 const btnRebirthDialog = document.getElementById('btn-rebirth-dialog') as HTMLButtonElement;
+const inlineEditBarEl = document.getElementById('inline-edit-bar')!;
+const btnFmtBold = document.getElementById('btn-fmt-bold') as HTMLButtonElement;
+const btnFmtItalic = document.getElementById('btn-fmt-italic') as HTMLButtonElement;
+const btnFmtUnderline = document.getElementById('btn-fmt-underline') as HTMLButtonElement;
+const btnInlineEditSave = document.getElementById('btn-inline-edit-save') as HTMLButtonElement;
+const btnInlineEditCancel = document.getElementById('btn-inline-edit-cancel') as HTMLButtonElement;
 const rebirthBarEl = document.getElementById('rebirth-bar')!;
 const rebirthGoalInputEl = document.getElementById('rebirth-goal-input') as HTMLInputElement;
 const btnRebirthCreate = document.getElementById('btn-rebirth-create') as HTMLButtonElement;
@@ -288,6 +294,9 @@ let currentParentId: string | null = null;
 let splitViewOpen = false;
 let splitRefGenId: string | null = null;
 let splitWidthPct = 46;
+let isInlineEditing = false;
+let isSavingInlineEdit = false;
+let inlineEditSnapshotHtml = '';
 let tocWidthPct = 20;
 let activeTocHeadingId: string | null = null;
 
@@ -2818,10 +2827,16 @@ btnResetDemo.addEventListener('click', () => {
 
 // Clicking anywhere outside text blocks (or directly on a diff card/ghost) dismisses active diff overlays.
 scrollEl.addEventListener('click', (event) => {
+  const targetEl = event.target as Element | null;
+  if (isInlineEditing) {
+    if (targetEl && !bodyEl.contains(targetEl)) {
+      void commitInlineEditMode();
+    }
+    return;
+  }
   const selText = window.getSelection()?.toString().trim() ?? '';
   if (selText.length > 0) return;
 
-  const targetEl = event.target as Element | null;
   if (targetEl?.closest('.col-resizer-handle, summary, [data-collapsible-toggle], [data-module-collapse-ui]')) return;
   const insideNode = targetEl?.closest('[data-node-id]');
   const insideDiff = targetEl?.closest('[data-diff-ui], [data-diff-ghost]');
@@ -2832,6 +2847,222 @@ scrollEl.addEventListener('click', (event) => {
       tracker?.clearSelection();
     }
   }
+});
+
+function extractCleanEditedBodyHtml(): string {
+  const clone = bodyEl.cloneNode(true) as HTMLElement;
+  clone
+    .querySelectorAll('[data-module-collapse-ui], [data-diff-ui], [data-diff-ghost]')
+    .forEach((el) => el.remove());
+
+  clone.querySelectorAll('mark[data-ref-mark], mark[data-search-mark]').forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    parent.removeChild(mark);
+    parent.normalize();
+  });
+
+  const transientClasses = [
+    'is-hovered',
+    'is-selected',
+    'is-ref-focus',
+    'is-ref-primary',
+    'is-ref-animate',
+    'just-patched',
+    'is-updating',
+    'diff-added',
+    'diff-modified',
+    'is-inline-editing',
+  ];
+  clone.querySelectorAll('*').forEach((el) => {
+    el.removeAttribute('contenteditable');
+    el.removeAttribute('spellcheck');
+    for (const cls of transientClasses) {
+      el.classList.remove(cls);
+    }
+    if (el.getAttribute('class') === '') {
+      el.removeAttribute('class');
+    }
+  });
+  return clone.innerHTML;
+}
+
+function placeCaretAtPoint(clientX: number, clientY: number): void {
+  try {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const docAny = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    };
+    let range: Range | null = null;
+    if (typeof docAny.caretRangeFromPoint === 'function') {
+      range = docAny.caretRangeFromPoint(clientX, clientY);
+    } else if (typeof docAny.caretPositionFromPoint === 'function') {
+      const pos = docAny.caretPositionFromPoint(clientX, clientY);
+      if (pos) {
+        range = document.createRange();
+        range.setStart(pos.offsetNode, pos.offset);
+        range.collapse(true);
+      }
+    }
+    if (range && bodyEl.contains(range.startContainer)) {
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  } catch {
+    // Ignore caret placement issues on unsupported browsers.
+  }
+}
+
+function enterInlineEditMode(clientX?: number, clientY?: number): void {
+  if (isInlineEditing || isSavingInlineEdit) return;
+  dismissActiveDiff();
+  unwrapSearchMarks();
+  unwrapRefQuoteMarks();
+  tracker?.clearSelection();
+  bodyEl.querySelectorAll('.is-hovered').forEach((el) => el.classList.remove('is-hovered'));
+
+  inlineEditSnapshotHtml = extractCleanEditedBodyHtml();
+  bodyEl
+    .querySelectorAll<HTMLElement>('[data-module-collapse-ui="true"]')
+    .forEach((btn) => btn.setAttribute('contenteditable', 'false'));
+
+  isInlineEditing = true;
+  bodyEl.contentEditable = 'true';
+  bodyEl.spellcheck = true;
+  bodyEl.classList.add('is-inline-editing');
+  scrollEl.classList.add('is-inline-editing');
+  inlineEditBarEl.hidden = false;
+  bodyEl.focus({ preventScroll: true });
+  if (typeof clientX === 'number' && typeof clientY === 'number') {
+    placeCaretAtPoint(clientX, clientY);
+  }
+  setToast('Textbearbeitung aktiv — frei tippen wie in Word (Strg+Enter: Übernehmen · Esc: Abbrechen)');
+}
+
+function exitInlineEditUi(): void {
+  isInlineEditing = false;
+  bodyEl.contentEditable = 'false';
+  bodyEl.spellcheck = false;
+  bodyEl.classList.remove('is-inline-editing');
+  scrollEl.classList.remove('is-inline-editing');
+  inlineEditBarEl.hidden = true;
+  bodyEl
+    .querySelectorAll<HTMLElement>('[data-module-collapse-ui="true"]')
+    .forEach((btn) => btn.removeAttribute('contenteditable'));
+}
+
+async function commitInlineEditMode(): Promise<void> {
+  if (!isInlineEditing || isSavingInlineEdit) return;
+  const cleanedHtml = extractCleanEditedBodyHtml();
+  exitInlineEditUi();
+
+  if (cleanedHtml === inlineEditSnapshotHtml) {
+    enhanceModuleCollapsibles();
+    setToast('Bearbeitung beendet (keine Änderungen).');
+    return;
+  }
+
+  isSavingInlineEdit = true;
+  try {
+    let result = await app.callServerTool({
+      name: 'app_ui_command',
+      arguments: { command: 'save_inline_edit', html: cleanedHtml },
+    });
+    if (result.isError) {
+      // Graceful fallback if an older running MCP server process hasn't restarted yet.
+      result = await app.callServerTool({
+        name: 'app_ui_command',
+        arguments: {
+          command: 'load_html',
+          html: cleanedHtml,
+          title: titleEl.textContent || 'HTML-Dokument',
+        },
+      });
+    }
+    if (result.isError) {
+      setToast('Bearbeiteter Text konnte nicht gespeichert werden.');
+      bodyEl.innerHTML = inlineEditSnapshotHtml;
+      enhanceModuleCollapsibles();
+      return;
+    }
+    const payload = result.structuredContent as CanvasDocumentPayload | undefined;
+    if (payload) {
+      playCue('done');
+      applyDocumentPayload(payload);
+    }
+  } catch {
+    setToast('Bearbeiteter Text konnte nicht gespeichert werden.');
+    bodyEl.innerHTML = inlineEditSnapshotHtml;
+    enhanceModuleCollapsibles();
+  } finally {
+    isSavingInlineEdit = false;
+  }
+}
+
+function cancelInlineEditMode(): void {
+  if (!isInlineEditing) return;
+  exitInlineEditUi();
+  bodyEl.innerHTML = inlineEditSnapshotHtml;
+  enhanceModuleCollapsibles();
+  renderToc();
+  applyColumnLayout({ save: false });
+  setToast('Textbearbeitung abgebrochen.');
+}
+
+bodyEl.addEventListener('dblclick', (event) => {
+  if (isInlineEditing) return;
+  const targetEl = event.target as Element | null;
+  if (
+    targetEl?.closest(
+      '.col-resizer-handle, summary, [data-collapsible-toggle], [data-module-collapse-ui], [data-diff-ui], [data-diff-ghost]',
+    )
+  ) {
+    return;
+  }
+  event.preventDefault();
+  enterInlineEditMode(event.clientX, event.clientY);
+});
+
+const bindInlineFormatBtn = (btn: HTMLButtonElement, cmd: 'bold' | 'italic' | 'underline') => {
+  btn.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+  });
+  btn.addEventListener('click', () => {
+    if (!isInlineEditing) return;
+    bodyEl.focus({ preventScroll: true });
+    document.execCommand(cmd, false);
+  });
+};
+
+bindInlineFormatBtn(btnFmtBold, 'bold');
+bindInlineFormatBtn(btnFmtItalic, 'italic');
+bindInlineFormatBtn(btnFmtUnderline, 'underline');
+
+btnInlineEditSave.addEventListener('mousedown', (event) => {
+  event.preventDefault();
+});
+btnInlineEditSave.addEventListener('click', () => {
+  void commitInlineEditMode();
+});
+
+btnInlineEditCancel.addEventListener('mousedown', (event) => {
+  event.preventDefault();
+});
+btnInlineEditCancel.addEventListener('click', () => {
+  cancelInlineEditMode();
+});
+
+document.addEventListener('mousedown', (event) => {
+  if (!isInlineEditing) return;
+  const targetEl = event.target as Element | null;
+  if (!targetEl) return;
+  if (bodyEl.contains(targetEl) || inlineEditBarEl.contains(targetEl)) return;
+  void commitInlineEditMode();
 });
 
 function getCollapsibleElements(root: ParentNode = bodyEl): HTMLElement[] {
@@ -2951,6 +3182,7 @@ function toggleCollapsibleContainer(toggleEl: Element): void {
 }
 
 bodyEl.addEventListener('click', (event) => {
+  if (isInlineEditing) return;
   const targetEl = event.target as Element | null;
   const toggleEl = targetEl?.closest('[data-collapsible-toggle]');
   if (!toggleEl) return;
@@ -2959,6 +3191,7 @@ bodyEl.addEventListener('click', (event) => {
 });
 
 bodyEl.addEventListener('keydown', (event) => {
+  if (isInlineEditing) return;
   if (event.key !== 'Enter' && event.key !== ' ') return;
   const targetEl = event.target as Element | null;
   const toggleEl = targetEl?.closest('[data-collapsible-toggle]');
@@ -3375,6 +3608,11 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape') {
+    if (isInlineEditing) {
+      event.preventDefault();
+      cancelInlineEditMode();
+      return;
+    }
     if (!restoreOverlayEl.hidden) {
       setRestoreDialogOpen(false);
       return;
@@ -3404,6 +3642,11 @@ window.addEventListener('keydown', (event) => {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    if (isInlineEditing && event.key === 'Enter') {
+      event.preventDefault();
+      void commitInlineEditMode();
+      return;
+    }
     if (event.key.toLowerCase() === 'f') {
       event.preventDefault();
       openSearchBar(false);
@@ -3416,7 +3659,15 @@ window.addEventListener('keydown', (event) => {
     }
     if (event.key.toLowerCase() === 's') {
       event.preventDefault();
-      void handleSaveFileClick(event.shiftKey);
+      if (isInlineEditing) {
+        void commitInlineEditMode().then(() => handleSaveFileClick(event.shiftKey));
+      } else {
+        void handleSaveFileClick(event.shiftKey);
+      }
+      return;
+    }
+    if (isInlineEditing && (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y')) {
+      // Let native contentEditable text undo/redo operate while typing in Word mode.
       return;
     }
     if (event.key === '+' || event.key === '=') {
@@ -3474,7 +3725,13 @@ async function bootstrap(): Promise<void> {
   // Lightweight single-flight fallback sync (500ms) in case host skips ontoolresult.
   let versionCheckInFlight = false;
   window.setInterval(() => {
-    if (document.visibilityState !== 'visible' || currentDocVersion === 0 || versionCheckInFlight) {
+    if (
+      document.visibilityState !== 'visible' ||
+      currentDocVersion === 0 ||
+      versionCheckInFlight ||
+      isInlineEditing ||
+      isSavingInlineEdit
+    ) {
       return;
     }
     versionCheckInFlight = true;
