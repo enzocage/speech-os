@@ -5,6 +5,11 @@ import {
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
 import { AttentionTracker, type AttentionMode, type AttentionSnapshot } from './attention.js';
+import {
+  StatementNetworkView,
+  type DocumentTopology,
+  type RebirthPhase,
+} from './networkView.js';
 import { isMarkdownFileName, markdownToHtml } from '../../shared/markdown.js';
 import './styles.css';
 
@@ -101,7 +106,9 @@ interface CanvasDocumentPayload {
   generation?: number;
   parentId?: string | null;
   chain?: EvolutionChainState;
+  topology?: DocumentTopology | null;
   autoOpenSplit?: boolean;
+  autoOpenNetwork?: boolean;
   title: string;
   sourceFile?: string | null;
   driveFileId?: string | null;
@@ -191,13 +198,22 @@ const btnRebirth = document.getElementById('btn-rebirth') as HTMLButtonElement;
 const btnSplitToggle = document.getElementById('btn-split-toggle') as HTMLButtonElement;
 const evolutionBarEl = document.getElementById('evolution-bar')!;
 const evolutionChainListEl = document.getElementById('evolution-chain-list')!;
+const rebirthPhasePillEl = document.getElementById('rebirth-phase-pill')!;
+const btnRebirthRefill = document.getElementById('btn-rebirth-refill') as HTMLButtonElement;
 const btnRebirthDialog = document.getElementById('btn-rebirth-dialog') as HTMLButtonElement;
+const btnViewText = document.getElementById('btn-view-text') as HTMLButtonElement;
+const btnViewNetwork = document.getElementById('btn-view-network') as HTMLButtonElement;
+const topoSliderEl = document.getElementById('topo-slider') as HTMLInputElement;
+const topoPctLabelEl = document.getElementById('topo-pct-label')!;
+const topoPresetBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-topo-preset]'));
+const btnExtractNetwork = document.getElementById('btn-extract-network') as HTMLButtonElement;
+const networkViewEl = document.getElementById('network-view')!;
 const inlineEditBarEl = document.getElementById('inline-edit-bar')!;
+const inlineEditBadgeEl = document.getElementById('inline-edit-badge')!;
 const btnFmtBold = document.getElementById('btn-fmt-bold') as HTMLButtonElement;
 const btnFmtItalic = document.getElementById('btn-fmt-italic') as HTMLButtonElement;
 const btnFmtUnderline = document.getElementById('btn-fmt-underline') as HTMLButtonElement;
-const btnInlineEditSave = document.getElementById('btn-inline-edit-save') as HTMLButtonElement;
-const btnInlineEditCancel = document.getElementById('btn-inline-edit-cancel') as HTMLButtonElement;
+const btnInlineEditDone = document.getElementById('btn-inline-edit-done') as HTMLButtonElement;
 const rebirthBarEl = document.getElementById('rebirth-bar')!;
 const rebirthGoalInputEl = document.getElementById('rebirth-goal-input') as HTMLInputElement;
 const btnRebirthCreate = document.getElementById('btn-rebirth-create') as HTMLButtonElement;
@@ -288,6 +304,10 @@ let searchWholeWord = false;
 let searchMatchMarks: HTMLElement[] = [];
 let searchCurrentIndex = -1;
 let currentChain: EvolutionChainState | null = null;
+let currentTopology: DocumentTopology | null = null;
+let currentViewMode: 'text' | 'network' = 'text';
+let currentTopoPercent = 100;
+let networkView: StatementNetworkView | null = null;
 let currentGenerationId = 'gen-1';
 let currentGenerationNum = 1;
 let currentParentId: string | null = null;
@@ -296,7 +316,11 @@ let splitRefGenId: string | null = null;
 let splitWidthPct = 46;
 let isInlineEditing = false;
 let isSavingInlineEdit = false;
-let inlineEditSnapshotHtml = '';
+let inlineEditDirty = false;
+let inlineEditSyncTimer: number | null = null;
+let inlineEditPendingResync = false;
+let inlineEditLastSyncedHtml = '';
+const INLINE_EDIT_SYNC_DEBOUNCE_MS = 450;
 let tocWidthPct = 20;
 let activeTocHeadingId: string | null = null;
 
@@ -1976,8 +2000,12 @@ function applyDocumentPayload(
     const activeMeta = payload.chain.generations.find((g) => g.id === currentGenerationId);
     currentGenerationNum = payload.generation ?? activeMeta?.generation ?? 1;
     currentParentId = payload.parentId !== undefined ? payload.parentId : (activeMeta?.parentId ?? null);
-    renderEvolutionBar();
   }
+  if (payload.topology !== undefined) {
+    currentTopology = payload.topology ?? null;
+  }
+  renderEvolutionBar();
+  syncTopologyControlsUi();
 
   titleEl.textContent = payload.title || 'Live HTML Canvas';
   updateFileStatusUi();
@@ -2005,9 +2033,14 @@ function applyDocumentPayload(
   if (typeof payload.bodyHtml === 'string') {
     bodyEl.innerHTML = payload.bodyHtml;
     enhanceModuleCollapsibles();
+    applyTextTopologyFilter();
     scrollEl.scrollTop = prevScrollTop;
     renderToc();
     applyColumnLayout({ save: false });
+  }
+  networkView?.setData(currentTopology, currentTopoPercent);
+  if (payload.autoOpenNetwork) {
+    setViewMode('network');
   }
 
   if (payload.autoOpenSplit && currentParentId) {
@@ -2830,7 +2863,7 @@ scrollEl.addEventListener('click', (event) => {
   const targetEl = event.target as Element | null;
   if (isInlineEditing) {
     if (targetEl && !bodyEl.contains(targetEl)) {
-      void commitInlineEditMode();
+      void finishInlineEditMode();
     }
     return;
   }
@@ -2918,56 +2951,54 @@ function placeCaretAtPoint(clientX: number, clientY: number): void {
   }
 }
 
-function enterInlineEditMode(clientX?: number, clientY?: number): void {
-  if (isInlineEditing || isSavingInlineEdit) return;
-  dismissActiveDiff();
-  unwrapSearchMarks();
-  unwrapRefQuoteMarks();
-  tracker?.clearSelection();
-  bodyEl.querySelectorAll('.is-hovered').forEach((el) => el.classList.remove('is-hovered'));
-
-  inlineEditSnapshotHtml = extractCleanEditedBodyHtml();
-  bodyEl
-    .querySelectorAll<HTMLElement>('[data-module-collapse-ui="true"]')
-    .forEach((btn) => btn.setAttribute('contenteditable', 'false'));
-
-  isInlineEditing = true;
-  bodyEl.contentEditable = 'true';
-  bodyEl.spellcheck = true;
-  bodyEl.classList.add('is-inline-editing');
-  scrollEl.classList.add('is-inline-editing');
-  inlineEditBarEl.hidden = false;
-  bodyEl.focus({ preventScroll: true });
-  if (typeof clientX === 'number' && typeof clientY === 'number') {
-    placeCaretAtPoint(clientX, clientY);
+function applyLiveEditMetaPayload(payload: CanvasDocumentPayload): void {
+  currentDocVersion = payload.docVersion;
+  if (payload.chain) {
+    currentChain = payload.chain;
+    currentGenerationId = payload.generationId ?? payload.chain.activeId;
+    const activeMeta = payload.chain.generations.find((g) => g.id === currentGenerationId);
+    currentGenerationNum = payload.generation ?? activeMeta?.generation ?? 1;
+    currentParentId = payload.parentId !== undefined ? payload.parentId : (activeMeta?.parentId ?? null);
   }
-  setToast('Textbearbeitung aktiv — frei tippen wie in Word (Strg+Enter: Übernehmen · Esc: Abbrechen)');
+  if (payload.topology !== undefined) {
+    currentTopology = payload.topology ?? null;
+  }
+  renderEvolutionBar();
+  syncTopologyControlsUi();
+  revEl.textContent =
+    currentChain && currentChain.generations.length > 1
+      ? `Gen ${currentGenerationNum} · Rev. ${payload.docVersion}`
+      : `Rev. ${payload.docVersion}`;
+  btnUndo.disabled = !payload.canUndo;
+  btnRedo.disabled = !payload.canRedo;
+  btnRestoreVersion.hidden = !payload.canRedo;
+  if (typeof payload.historyIndex === 'number' && typeof payload.historyTotal === 'number') {
+    currentHistoryIndex = payload.historyIndex;
+    currentHistoryTotal = payload.historyTotal;
+    historyCounterEl.textContent = `${payload.historyIndex} / ${payload.historyTotal}`;
+  }
+  renderToc();
 }
 
-function exitInlineEditUi(): void {
-  isInlineEditing = false;
-  bodyEl.contentEditable = 'false';
-  bodyEl.spellcheck = false;
-  bodyEl.classList.remove('is-inline-editing');
-  scrollEl.classList.remove('is-inline-editing');
-  inlineEditBarEl.hidden = true;
-  bodyEl
-    .querySelectorAll<HTMLElement>('[data-module-collapse-ui="true"]')
-    .forEach((btn) => btn.removeAttribute('contenteditable'));
-}
+async function syncInlineEditToServer(options?: { applyFullDom?: boolean }): Promise<void> {
+  if (inlineEditSyncTimer !== null) {
+    window.clearTimeout(inlineEditSyncTimer);
+    inlineEditSyncTimer = null;
+  }
+  if (isSavingInlineEdit) {
+    inlineEditPendingResync = true;
+    return;
+  }
 
-async function commitInlineEditMode(): Promise<void> {
-  if (!isInlineEditing || isSavingInlineEdit) return;
   const cleanedHtml = extractCleanEditedBodyHtml();
-  exitInlineEditUi();
-
-  if (cleanedHtml === inlineEditSnapshotHtml) {
-    enhanceModuleCollapsibles();
-    setToast('Bearbeitung beendet (keine Änderungen).');
+  if (cleanedHtml === inlineEditLastSyncedHtml) {
+    inlineEditDirty = false;
+    inlineEditBadgeEl.textContent = '✎ Live · Gespeichert';
     return;
   }
 
   isSavingInlineEdit = true;
+  inlineEditBadgeEl.textContent = '✎ Speichert…';
   try {
     let result = await app.callServerTool({
       name: 'app_ui_command',
@@ -2985,34 +3016,107 @@ async function commitInlineEditMode(): Promise<void> {
       });
     }
     if (result.isError) {
-      setToast('Bearbeiteter Text konnte nicht gespeichert werden.');
-      bodyEl.innerHTML = inlineEditSnapshotHtml;
-      enhanceModuleCollapsibles();
+      inlineEditBadgeEl.textContent = '✎ Sync-Fehler';
+      setToast('Textänderung konnte nicht synchronisiert werden.');
       return;
     }
+
+    inlineEditLastSyncedHtml = cleanedHtml;
+    inlineEditDirty = false;
     const payload = result.structuredContent as CanvasDocumentPayload | undefined;
     if (payload) {
-      playCue('done');
-      applyDocumentPayload(payload);
+      if (options?.applyFullDom && !isInlineEditing) {
+        applyDocumentPayload(payload);
+      } else {
+        // Keep cursor and DOM untouched while actively typing — update version/history live.
+        applyLiveEditMetaPayload(payload);
+      }
     }
+    inlineEditBadgeEl.textContent = '✎ Live · Gespeichert';
   } catch {
-    setToast('Bearbeiteter Text konnte nicht gespeichert werden.');
-    bodyEl.innerHTML = inlineEditSnapshotHtml;
-    enhanceModuleCollapsibles();
+    inlineEditBadgeEl.textContent = '✎ Sync-Fehler';
   } finally {
     isSavingInlineEdit = false;
+    if (inlineEditPendingResync) {
+      inlineEditPendingResync = false;
+      void syncInlineEditToServer(options);
+    }
   }
 }
 
-function cancelInlineEditMode(): void {
-  if (!isInlineEditing) return;
-  exitInlineEditUi();
-  bodyEl.innerHTML = inlineEditSnapshotHtml;
-  enhanceModuleCollapsibles();
-  renderToc();
-  applyColumnLayout({ save: false });
-  setToast('Textbearbeitung abgebrochen.');
+function scheduleLiveInlineSync(): void {
+  inlineEditDirty = true;
+  inlineEditBadgeEl.textContent = '✎ Ändert…';
+  if (inlineEditSyncTimer !== null) {
+    window.clearTimeout(inlineEditSyncTimer);
+  }
+  inlineEditSyncTimer = window.setTimeout(() => {
+    inlineEditSyncTimer = null;
+    void syncInlineEditToServer({ applyFullDom: false });
+  }, INLINE_EDIT_SYNC_DEBOUNCE_MS);
 }
+
+function enterInlineEditMode(clientX?: number, clientY?: number): void {
+  if (isInlineEditing || isSavingInlineEdit) return;
+  dismissActiveDiff();
+  unwrapSearchMarks();
+  unwrapRefQuoteMarks();
+  tracker?.clearSelection();
+  bodyEl.querySelectorAll('.is-hovered').forEach((el) => el.classList.remove('is-hovered'));
+
+  inlineEditLastSyncedHtml = extractCleanEditedBodyHtml();
+  inlineEditDirty = false;
+  bodyEl
+    .querySelectorAll<HTMLElement>('[data-module-collapse-ui="true"]')
+    .forEach((btn) => btn.setAttribute('contenteditable', 'false'));
+
+  isInlineEditing = true;
+  bodyEl.contentEditable = 'true';
+  bodyEl.spellcheck = true;
+  bodyEl.classList.add('is-inline-editing');
+  scrollEl.classList.add('is-inline-editing');
+  inlineEditBadgeEl.textContent = '✎ Live-Bearbeitung';
+  inlineEditBarEl.hidden = false;
+  bodyEl.focus({ preventScroll: true });
+  if (typeof clientX === 'number' && typeof clientY === 'number') {
+    placeCaretAtPoint(clientX, clientY);
+  }
+  setToast('Live-Bearbeitung aktiv — Änderungen werden sofort übernommen (◀ Zurück bis 100 Schritte).');
+}
+
+function exitInlineEditUi(): void {
+  if (inlineEditSyncTimer !== null) {
+    window.clearTimeout(inlineEditSyncTimer);
+    inlineEditSyncTimer = null;
+  }
+  isInlineEditing = false;
+  bodyEl.contentEditable = 'false';
+  bodyEl.spellcheck = false;
+  bodyEl.classList.remove('is-inline-editing');
+  scrollEl.classList.remove('is-inline-editing');
+  inlineEditBarEl.hidden = true;
+  bodyEl
+    .querySelectorAll<HTMLElement>('[data-module-collapse-ui="true"]')
+    .forEach((btn) => btn.removeAttribute('contenteditable'));
+}
+
+async function finishInlineEditMode(options?: { skipFullRefresh?: boolean }): Promise<void> {
+  if (!isInlineEditing) return;
+  const hadPendingEdits = inlineEditDirty || extractCleanEditedBodyHtml() !== inlineEditLastSyncedHtml;
+  exitInlineEditUi();
+  if (hadPendingEdits) {
+    await syncInlineEditToServer({ applyFullDom: !options?.skipFullRefresh });
+  } else if (!options?.skipFullRefresh) {
+    // Re-sync normalized node IDs silently so ID-pointer tracking covers any newly typed paragraphs.
+    await fetchFullDocument({ playUpdateCue: false, isInitialLoad: true });
+  }
+  setToast('Bearbeitung beendet.');
+}
+
+bodyEl.addEventListener('input', () => {
+  if (!isInlineEditing) return;
+  scheduleLiveInlineSync();
+});
 
 bodyEl.addEventListener('dblclick', (event) => {
   if (isInlineEditing) return;
@@ -3036,6 +3140,7 @@ const bindInlineFormatBtn = (btn: HTMLButtonElement, cmd: 'bold' | 'italic' | 'u
     if (!isInlineEditing) return;
     bodyEl.focus({ preventScroll: true });
     document.execCommand(cmd, false);
+    scheduleLiveInlineSync();
   });
 };
 
@@ -3043,18 +3148,11 @@ bindInlineFormatBtn(btnFmtBold, 'bold');
 bindInlineFormatBtn(btnFmtItalic, 'italic');
 bindInlineFormatBtn(btnFmtUnderline, 'underline');
 
-btnInlineEditSave.addEventListener('mousedown', (event) => {
+btnInlineEditDone.addEventListener('mousedown', (event) => {
   event.preventDefault();
 });
-btnInlineEditSave.addEventListener('click', () => {
-  void commitInlineEditMode();
-});
-
-btnInlineEditCancel.addEventListener('mousedown', (event) => {
-  event.preventDefault();
-});
-btnInlineEditCancel.addEventListener('click', () => {
-  cancelInlineEditMode();
+btnInlineEditDone.addEventListener('click', () => {
+  void finishInlineEditMode();
 });
 
 document.addEventListener('mousedown', (event) => {
@@ -3062,7 +3160,8 @@ document.addEventListener('mousedown', (event) => {
   const targetEl = event.target as Element | null;
   if (!targetEl) return;
   if (bodyEl.contains(targetEl) || inlineEditBarEl.contains(targetEl)) return;
-  void commitInlineEditMode();
+  const isHistoryBtn = Boolean(targetEl.closest('#btn-undo, #btn-redo'));
+  void finishInlineEditMode({ skipFullRefresh: isHistoryBtn });
 });
 
 function getCollapsibleElements(root: ParentNode = bodyEl): HTMLElement[] {
@@ -3240,6 +3339,23 @@ function renderEvolutionBar(): void {
 
   const canMessage = Boolean(app.getHostCapabilities()?.message);
   btnRebirthDialog.hidden = !hasChain || !currentParentId || !canMessage;
+
+  const phase: RebirthPhase | null = currentParentId ? (currentTopology?.rebirthPhase ?? 'crystallize') : null;
+  if (hasChain && phase) {
+    rebirthPhasePillEl.hidden = false;
+    rebirthPhasePillEl.textContent =
+      phase === 'crystallize'
+        ? 'Phase 1 · User-Kern'
+        : phase === 'refill'
+          ? 'Phase 2 · KI-Auffüllung'
+          : 'Verdichtet';
+    btnRebirthRefill.hidden = !canMessage || phase === 'complete';
+    btnRebirthRefill.textContent =
+      phase === 'crystallize' ? '✦ Phase 2: KI-Auffüllung' : '✓ Verdichtung abschließen';
+  } else {
+    rebirthPhasePillEl.hidden = true;
+    btnRebirthRefill.hidden = true;
+  }
 
   evolutionChainListEl.innerHTML = '';
   gens.forEach((g, idx) => {
@@ -3544,6 +3660,219 @@ splitResizerEl.addEventListener('pointerdown', (event) => {
   splitResizerEl.addEventListener('pointercancel', onUp);
 });
 
+function syncTopologyControlsUi(): void {
+  const count = currentTopology?.statements.length ?? 0;
+  btnViewNetwork.textContent = count > 0 ? `🕸 Netzwerk (${count})` : '🕸 Netzwerk';
+  btnViewText.classList.toggle('btn-accent', currentViewMode === 'text');
+  btnViewText.setAttribute('aria-selected', String(currentViewMode === 'text'));
+  btnViewNetwork.classList.toggle('btn-accent', currentViewMode === 'network');
+  btnViewNetwork.setAttribute('aria-selected', String(currentViewMode === 'network'));
+
+  topoSliderEl.value = String(currentTopoPercent);
+  topoPctLabelEl.textContent = `${currentTopoPercent}%`;
+  for (const btn of topoPresetBtns) {
+    const presetVal = Number.parseInt(btn.dataset.topoPreset ?? '0', 10);
+    btn.classList.toggle('btn-accent', presetVal === currentTopoPercent);
+  }
+}
+
+function setViewMode(mode: 'text' | 'network'): void {
+  if (mode === 'network' && isInlineEditing) {
+    void finishInlineEditMode({ skipFullRefresh: true });
+  }
+  currentViewMode = mode;
+  const isNet = mode === 'network';
+  scrollEl.hidden = isNet;
+  networkViewEl.hidden = !isNet;
+  if (isNet) {
+    focusRulerEl.hidden = true;
+    networkView?.setData(currentTopology, currentTopoPercent);
+  } else {
+    applyColumnLayout({ save: false });
+    renderFocusRuler();
+  }
+  syncTopologyControlsUi();
+}
+
+function computeBlockTopoWeight(el: HTMLElement, index: number, total: number): number {
+  const explicit = Number.parseInt(el.getAttribute('data-topo-weight') ?? '', 10);
+  if (Number.isFinite(explicit) && explicit >= 1 && explicit <= 100) {
+    return explicit;
+  }
+  const tag = el.tagName.toLowerCase();
+  const posBonus = total > 1 ? Math.round((1 - index / (total - 1)) * 22) : 22;
+  if (tag === 'h1') return 100;
+  if (tag === 'h2') return Math.min(96, 74 + posBonus);
+  if (tag === 'h3') return Math.min(82, 58 + posBonus);
+  if (tag === 'p') return Math.min(88, 56 + posBonus);
+  if (tag === 'blockquote') return Math.min(86, 62 + posBonus);
+  if (tag === 'li') return Math.min(78, 42 + posBonus);
+  if (tag === 'table' || tag === 'pre') return Math.min(68, 36 + posBonus);
+  return Math.min(72, 40 + posBonus);
+}
+
+function applyTextTopologyFilter(): void {
+  const blocks = Array.from(bodyEl.querySelectorAll<HTMLElement>('[data-node-id]')).filter((el) => {
+    const tag = el.tagName.toLowerCase();
+    return tag !== 'hr' && !el.classList.contains('topic-kicker') && !el.hasAttribute('data-collapsible-toggle');
+  });
+
+  if (currentTopoPercent >= 100 || blocks.length === 0) {
+    bodyEl.classList.remove('is-topo-active');
+    bodyEl.querySelectorAll('.is-topo-filtered').forEach((el) => el.classList.remove('is-topo-filtered'));
+    return;
+  }
+
+  bodyEl.classList.add('is-topo-active');
+  const scored = blocks.map((el, idx) => ({
+    el,
+    weight: computeBlockTopoWeight(el, idx, blocks.length),
+    isTitle: el.tagName.toLowerCase() === 'h1',
+  }));
+  scored.sort((a, b) => b.weight - a.weight);
+
+  const keepCount = Math.max(1, Math.ceil((scored.length * currentTopoPercent) / 100));
+  const keepSet = new Set<HTMLElement>();
+  for (let i = 0; i < scored.length; i += 1) {
+    if (i < keepCount || scored[i].isTitle) {
+      keepSet.add(scored[i].el);
+    }
+  }
+
+  // Always keep container parents (ul/ol/section/details) of any kept element visible.
+  const ancestorKeep = new Set<HTMLElement>(keepSet);
+  for (const el of keepSet) {
+    let cur = el.parentElement;
+    while (cur && cur !== bodyEl) {
+      ancestorKeep.add(cur);
+      cur = cur.parentElement;
+    }
+  }
+
+  for (const { el } of scored) {
+    const visible = ancestorKeep.has(el);
+    el.classList.toggle('is-topo-filtered', !visible);
+  }
+
+  // Keep headings visible if any sibling content inside their topic-module is visible; hide empty modules.
+  bodyEl.querySelectorAll<HTMLElement>('.topic-module, section').forEach((sec) => {
+    const hasKeptContent = Array.from(sec.querySelectorAll<HTMLElement>('[data-node-id]')).some(
+      (n) => keepSet.has(n),
+    );
+    sec.classList.toggle('is-topo-filtered', !hasKeptContent);
+  });
+}
+
+function setTopologyPercent(pct: number): void {
+  const clamped = Math.max(10, Math.min(100, Math.round(pct)));
+  currentTopoPercent = clamped;
+  syncTopologyControlsUi();
+  applyTextTopologyFilter();
+  if (currentViewMode === 'network') {
+    networkView?.setTopPercent(clamped);
+  } else {
+    window.requestAnimationFrame(() => {
+      applyColumnLayout({ save: false });
+      renderFocusRuler();
+    });
+  }
+}
+
+async function triggerExtractNetworkInChat(): Promise<void> {
+  if (!app.getHostCapabilities()?.message) {
+    setToast('Netzwerk-Extraktion erfordert den Antigravity-Chat.');
+    return;
+  }
+  playCue('step');
+  setToast('Aussagennetzwerk-Extraktion an Agent gesendet…');
+  await app.sendMessage({
+    role: 'user',
+    content: [
+      {
+        type: 'text',
+        text: `Extrahiere aus den bestehenden Modulen von Gen ${currentGenerationNum} die wichtigsten, kompakten Kernaussagen (Nebensächliches weglassen), gewichte sie nach topologischer Bedeutung (1–100), vernetze ihre inhaltlichen Bezüge und speichere sie mit canvas_action(action="set_topology", openNetworkView=true).`,
+      },
+    ],
+  });
+}
+
+async function handleRebirthRefillClick(): Promise<void> {
+  const currentPhase: RebirthPhase = currentTopology?.rebirthPhase ?? 'crystallize';
+  const nextPhase: RebirthPhase = currentPhase === 'crystallize' ? 'refill' : 'complete';
+  const res = await app.callServerTool({
+    name: 'app_ui_command',
+    arguments: { command: 'set_rebirth_phase', rebirthPhase: nextPhase },
+  });
+  const payload = res.structuredContent as CanvasDocumentPayload | undefined;
+  if (payload) {
+    applyDocumentPayload(payload);
+  }
+  if (nextPhase === 'refill' && app.getHostCapabilities()?.message) {
+    playCue('step');
+    setToast('Phase 2 (KI-Auffüllung) gestartet…');
+    await app.sendMessage({
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text: `Meine Zusammenfassungs-Phase (Phase 1) für Gen ${currentGenerationNum} ist abgeschlossen. Starte jetzt Phase 2 (KI-Auffüllung): Prüfe die Vorgänger-Generation (canvas_read target="predecessor"), schlage mir das nächst-bedeutsame Element vor, das wir rund um unseren Bedeutungskern in Gen ${currentGenerationNum} ergänzen sollten, und aktualisiere dabei die Topologie-Gewichtung.`,
+        },
+      ],
+    });
+  } else if (nextPhase === 'complete') {
+    playCue('done');
+    setToast(`Gen ${currentGenerationNum} Verdichtung als abgeschlossen markiert.`);
+  }
+}
+
+btnViewText.addEventListener('click', () => setViewMode('text'));
+btnViewNetwork.addEventListener('click', () => setViewMode('network'));
+
+topoSliderEl.addEventListener('input', () => {
+  setTopologyPercent(Number.parseInt(topoSliderEl.value, 10) || 100);
+});
+
+for (const btn of topoPresetBtns) {
+  btn.addEventListener('click', () => {
+    const val = Number.parseInt(btn.dataset.topoPreset ?? '100', 10);
+    setTopologyPercent(val);
+  });
+}
+
+btnExtractNetwork.addEventListener('click', () => {
+  void triggerExtractNetworkInChat();
+});
+
+btnRebirthRefill.addEventListener('click', () => {
+  void handleRebirthRefillClick();
+});
+
+networkView = new StatementNetworkView(networkViewEl, {
+  onJumpToNodes: (nodeIds, stmt) => {
+    setViewMode('text');
+    if (currentTopoPercent < 100) {
+      setTopologyPercent(100);
+    }
+    window.requestAnimationFrame(() => {
+      const target = nodeIds
+        .map((id) => bodyEl.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`))
+        .find((el): el is HTMLElement => Boolean(el));
+      if (target) {
+        scrollTargetIntoView(target, 'center');
+        target.classList.remove('is-ref-animate');
+        void target.offsetWidth;
+        target.classList.add('is-ref-animate');
+        window.setTimeout(() => target.classList.remove('is-ref-animate'), 1500);
+        setToast(`#${stmt.rank ?? '?'} (${stmt.weight}/100) im Dokument fokussiert.`);
+      }
+    });
+  },
+  onRequestExtract: () => {
+    void triggerExtractNetworkInChat();
+  },
+});
+syncTopologyControlsUi();
+
 // Smooth mouse-wheel horizontal scrolling across viewport-height columns in multi-column mode.
 scrollEl.addEventListener(
   'wheel',
@@ -3610,7 +3939,7 @@ window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (isInlineEditing) {
       event.preventDefault();
-      cancelInlineEditMode();
+      void finishInlineEditMode();
       return;
     }
     if (!restoreOverlayEl.hidden) {
@@ -3644,7 +3973,7 @@ window.addEventListener('keydown', (event) => {
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
     if (isInlineEditing && event.key === 'Enter') {
       event.preventDefault();
-      void commitInlineEditMode();
+      void finishInlineEditMode();
       return;
     }
     if (event.key.toLowerCase() === 'f') {
@@ -3660,7 +3989,7 @@ window.addEventListener('keydown', (event) => {
     if (event.key.toLowerCase() === 's') {
       event.preventDefault();
       if (isInlineEditing) {
-        void commitInlineEditMode().then(() => handleSaveFileClick(event.shiftKey));
+        void finishInlineEditMode().then(() => handleSaveFileClick(event.shiftKey));
       } else {
         void handleSaveFileClick(event.shiftKey);
       }

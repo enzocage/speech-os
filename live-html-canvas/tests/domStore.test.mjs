@@ -314,3 +314,70 @@ test('DomStore supports evolutionary Rebirth chain, generation switching, predec
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('DomStore supports topological rebirth phases, weighted statement network, DOM weight injection, and topPercent filtering', () => {
+  const dir = makeTempDir('lhc-topo-');
+  try {
+    const store = new DomStore(dir);
+    store.loadHtml(
+      '<h1>Strategie</h1><p>Kernwertschöpfung an der Spitze.</p><p>Interaktiver Dialog und Vibe Coding.</p><p>Optionale Details am Rand.</p>',
+      'Topologie Test',
+    );
+
+    const rebirth = store.rebirthDocument({ goal: 'Topologie-Test' });
+    assert.equal(rebirth.state.topology.rebirthPhase, 'crystallize');
+
+    const refill = store.setRebirthPhase('refill');
+    assert.equal(refill.state.topology.rebirthPhase, 'refill');
+
+    const topoRes = store.setTopology({
+      rebirthPhase: 'complete',
+      summary: 'Verdichtete Kernlogik',
+      statements: [
+        { id: 's-low', text: 'Kontext-Detail am Rand.', weight: 30, category: 'Kontext', sourceNodeIds: ['p-2'], origin: 'ai-refill' },
+        { id: 's-core', text: 'KI startet top-down beim CEO.', weight: 98, category: 'Kern', sourceNodeIds: ['h1-1', 'p-1'], origin: 'user' },
+        { id: 's-mid', text: 'Vibe Coding erzeugt Module im Dialog.', weight: 76, category: 'Mechanik', sourceNodeIds: ['p-2'], origin: 'user' },
+        { id: 's-extra', text: 'CTO hält die volle Governance.', weight: 62, category: 'Governance', sourceNodeIds: ['li-1'], origin: 'extracted' },
+      ],
+      edges: [
+        { from: 's-core', to: 's-mid', relation: 'treibt an' },
+        { from: 's-mid', to: 's-extra', relation: 'gesichert durch' },
+        { from: 's-mid', to: 's-low', relation: 'ergänzt' },
+        { from: 's-core', to: 'missing-id', relation: 'ungültig' },
+      ],
+    });
+
+    assert.equal(topoRes.state.topology.rebirthPhase, 'complete');
+    assert.equal(topoRes.state.topology.statements.length, 4);
+    // Sorted descending by weight with 1-based rank
+    assert.equal(topoRes.state.topology.statements[0].id, 's-core');
+    assert.equal(topoRes.state.topology.statements[0].rank, 1);
+    assert.equal(topoRes.state.topology.statements[3].id, 's-low');
+    assert.equal(topoRes.state.topology.statements[3].rank, 4);
+    // Invalid edge dropped
+    assert.equal(topoRes.state.topology.edges.length, 3);
+    // Highest sourceNodeIds weight written onto DOM blocks
+    assert.ok(topoRes.state.bodyHtml.includes('data-topo-weight="98"'));
+    assert.ok(topoRes.state.bodyHtml.includes('data-topo-weight="76"'));
+
+    // topPercent=25 keeps top 1 of 4 statements (with 0 edges between kept)
+    const top25 = store.read({ mode: 'topology', topPercent: 25 });
+    assert.equal(top25.topology.statements.length, 1);
+    assert.equal(top25.topology.statements[0].id, 's-core');
+    assert.equal(top25.topology.edges.length, 0);
+
+    // topPercent=50 keeps top 2 of 4 statements and the connecting edge between them
+    const top50 = store.read({ mode: 'topology', topPercent: 50 });
+    assert.equal(top50.topology.statements.length, 2);
+    assert.equal(top50.topology.edges.length, 1);
+    assert.equal(top50.topology.edges[0].relation, 'treibt an');
+
+    // Persistence across fresh DomStore reload
+    const reloaded = new DomStore(dir);
+    assert.equal(reloaded.getState().topology.statements.length, 4);
+    assert.equal(reloaded.getState().topology.rebirthPhase, 'complete');
+    assert.ok(reloaded.getState().bodyHtml.includes('data-topo-weight="98"'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

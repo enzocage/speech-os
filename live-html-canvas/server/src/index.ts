@@ -238,7 +238,7 @@ function buildCanvasPayload(
   attentionMode: 'delta' | 'pure-pointer',
   referenceFocus?: ReferenceFocusState,
   chain?: EvolutionChainState,
-  extra?: { autoOpenSplit?: boolean },
+  extra?: { autoOpenSplit?: boolean; autoOpenNetwork?: boolean },
 ) {
   const { state, affectedIds, diff, summary } = result;
   const htmlBytes = Buffer.byteLength(state.bodyHtml, 'utf8');
@@ -252,7 +252,9 @@ function buildCanvasPayload(
       generation: state.generation ?? 1,
       parentId: state.parentId ?? null,
       chain,
+      topology: state.topology ?? null,
       autoOpenSplit: extra?.autoOpenSplit,
+      autoOpenNetwork: extra?.autoOpenNetwork,
       title: state.title,
       sourceFile: state.sourceFile,
       driveFileId: state.driveFileId ?? null,
@@ -354,7 +356,7 @@ export function createCanvasServer(dataDir: string): {
     {
       title: 'Live HTML Canvas',
       description:
-        'Öffnet, lädt, fokussiert, evolviert (Rebirth/Generation-Wechsel) oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, rebirth_document, switch_generation, load_html, load_file, save_file, set_drive_meta, replace_node, batch_replace, replace_text, insert_after, insert_before, delete_node, undo, redo, restore_version, reset_demo).',
+        'Öffnet, lädt, fokussiert, evolviert (Rebirth/Generation-Wechsel/Topologie-Netzwerk) oder bearbeitet das HTML-Dokument im Side Panel in-place (open, focus_nodes, clear_focus, rebirth_document, switch_generation, set_rebirth_phase, set_topology, load_html, load_file, save_file, set_drive_meta, replace_node, batch_replace, replace_text, insert_after, insert_before, delete_node, undo, redo, restore_version, reset_demo).',
       inputSchema: {
         action: z
           .enum([
@@ -363,6 +365,8 @@ export function createCanvasServer(dataDir: string): {
             'clear_focus',
             'rebirth_document',
             'switch_generation',
+            'set_rebirth_phase',
+            'set_topology',
             'load_html',
             'load_file',
             'save_file',
@@ -380,6 +384,44 @@ export function createCanvasServer(dataDir: string): {
           ])
           .optional()
           .describe('Auszuführende Aktion (Standard: open).'),
+        rebirthPhase: z
+          .enum(['crystallize', 'refill', 'complete'])
+          .optional()
+          .describe('Phase der topologischen Evolution: crystallize (User fasst Kern zusammen), refill (KI füllt nach Priorität auf), complete.'),
+        topology: z
+          .object({
+            rebirthPhase: z.enum(['crystallize', 'refill', 'complete']).optional(),
+            summary: z.string().optional(),
+            statements: z.array(
+              z.object({
+                id: z.string(),
+                text: z.string(),
+                weight: z.number().min(1).max(100),
+                category: z.string().optional(),
+                sourceNodeIds: z.array(z.string()).optional(),
+                origin: z.enum(['user', 'ai-refill', 'extracted']).optional(),
+              }),
+            ),
+            edges: z
+              .array(
+                z.object({
+                  from: z.string(),
+                  to: z.string(),
+                  relation: z.string(),
+                }),
+              )
+              .optional(),
+          })
+          .optional()
+          .describe('Gewichtetes, vernetztes Kernaussagen-Netzwerk (Topologiekarte) für set_topology.'),
+        nodeWeights: z
+          .record(z.number().min(1).max(100))
+          .optional()
+          .describe('Optionale Zuordnung data-node-id -> topologisches Gewicht (1–100) für den 10%–100%-Schieberegler im Text.'),
+        openNetworkView: z
+          .boolean()
+          .optional()
+          .describe('Wenn true, schaltet das Canvas nach set_topology direkt in die Aussagennetzwerk-Ansicht um.'),
         generationId: z
           .string()
           .optional()
@@ -752,6 +794,27 @@ export function createCanvasServer(dataDir: string): {
             mutation = domStore.switchGeneration(target);
             break;
           }
+          case 'set_rebirth_phase': {
+            if (!args.rebirthPhase) {
+              return errorResult('Für set_rebirth_phase ist "rebirthPhase" erforderlich.');
+            }
+            mutation = domStore.setRebirthPhase(args.rebirthPhase);
+            break;
+          }
+          case 'set_topology': {
+            if (!args.topology || !Array.isArray(args.topology.statements) || args.topology.statements.length === 0) {
+              return errorResult('Für set_topology ist "topology.statements" mit mindestens einer Kernaussage erforderlich.');
+            }
+            mutation = domStore.setTopology({
+              rebirthPhase: args.topology.rebirthPhase ?? args.rebirthPhase,
+              summary: args.topology.summary,
+              statements: args.topology.statements,
+              edges: args.topology.edges,
+              nodeWeights: args.nodeWeights,
+              reason: args.reason,
+            });
+            break;
+          }
           case 'reset_demo':
             mutation = domStore.resetDemo();
             break;
@@ -776,7 +839,11 @@ export function createCanvasServer(dataDir: string): {
           att.mode,
           referenceFocus,
           domStore.getChain(),
-          action === 'rebirth_document' ? { autoOpenSplit: true } : undefined,
+          action === 'rebirth_document'
+            ? { autoOpenSplit: true }
+            : action === 'set_topology' && args.openNetworkView
+              ? { autoOpenNetwork: true }
+              : undefined,
         );
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -792,9 +859,9 @@ export function createCanvasServer(dataDir: string): {
         'Liest Gliederung, einzelne/mehrere Knoten, Suchtreffer oder die Evolutions-Kette aus dem aktiven Dokument oder einer Vorgänger-Generation (target="predecessor" oder generationId) ohne Side-Panel-Redraw.',
       inputSchema: {
         mode: z
-          .enum(['outline', 'node', 'nodes', 'search', 'chain'])
+          .enum(['outline', 'node', 'nodes', 'search', 'chain', 'topology'])
           .optional()
-          .describe('Lesemodus (Standard: outline; "chain" liefert alle Dokument-Generationen).'),
+          .describe('Lesemodus (Standard: outline; "chain" liefert alle Generationen, "topology" das gewichtete Aussagennetzwerk).'),
         target: z
           .enum(['active', 'predecessor'])
           .optional()
@@ -803,6 +870,12 @@ export function createCanvasServer(dataDir: string): {
           .string()
           .optional()
           .describe('Optionale explizite Generation-ID (z. B. "gen-1"), um eine beliebige Generation zu lesen.'),
+        topPercent: z
+          .number()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('Optionaler Prozentfilter (z. B. 10, 50, 90, 100) für mode="topology" — liefert nur die obersten X % der wichtigsten Aussagen.'),
         nodeId: z.string().optional().describe('Einzelne Knoten-ID für mode="node".'),
         nodeIds: z
           .array(z.string())
@@ -820,6 +893,7 @@ export function createCanvasServer(dataDir: string): {
           mode: args.mode ?? 'outline',
           target: args.target,
           generationId: args.generationId,
+          topPercent: args.topPercent,
           nodeId: args.nodeId,
           nodeIds: args.nodeIds,
           query: args.query,
@@ -922,6 +996,7 @@ export function createCanvasServer(dataDir: string): {
           generation: state.generation ?? 1,
           parentId: state.parentId ?? null,
           chain: domStore.getChain(),
+          topology: state.topology ?? null,
           title: state.title,
           sourceFile: state.sourceFile,
           driveFileId: state.driveFileId ?? null,
@@ -986,6 +1061,7 @@ export function createCanvasServer(dataDir: string): {
           'rebirth_document',
           'switch_generation',
           'get_generation_doc',
+          'set_rebirth_phase',
           'save_inline_edit',
           'load_html',
           'load_file',
@@ -1002,6 +1078,7 @@ export function createCanvasServer(dataDir: string): {
         mode: z.enum(['delta', 'pure-pointer']).optional(),
         generationId: z.string().optional(),
         generation: z.number().int().min(1).optional(),
+        rebirthPhase: z.enum(['crystallize', 'refill', 'complete']).optional(),
         goal: z.string().optional(),
         html: z.string().optional(),
         title: z.string().optional(),
@@ -1078,6 +1155,11 @@ export function createCanvasServer(dataDir: string): {
                 docVersion: genState.docVersion,
               },
             };
+          }
+          case 'set_rebirth_phase': {
+            if (!args.rebirthPhase) return errorResult('Parameter "rebirthPhase" fehlt.');
+            mutation = domStore.setRebirthPhase(args.rebirthPhase);
+            break;
           }
           case 'save_inline_edit': {
             if (!args.html) return errorResult('Parameter "html" fehlt für save_inline_edit.');

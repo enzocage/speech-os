@@ -1928,6 +1928,412 @@ mark.search-match.is-current {
   caret-color: var(--info-border);
 }
 
+/* Topology Filter Bar & Statement Network View */
+.topology-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 12px;
+  border-top: 1px solid var(--border-secondary);
+  background: color-mix(in srgb, var(--bg-secondary) 82%, var(--bg-primary));
+  font-size: 11.5px;
+}
+
+.view-switcher .btn-step {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+
+.topo-slider-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.topo-slider-label {
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.topo-slider {
+  width: 116px;
+  accent-color: #7c3aed;
+  cursor: pointer;
+}
+
+.topo-pct-label {
+  font-family: var(--font-code);
+  font-size: 11px;
+  font-weight: 700;
+  min-width: 34px;
+  color: var(--text-primary);
+}
+
+.topo-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.topo-preset-btn {
+  padding: 1.5px 6px;
+  font-size: 10.5px;
+}
+
+.topo-extract-btn {
+  margin-left: auto;
+  padding: 2.5px 9px;
+  font-size: 11px;
+}
+
+.rebirth-phase-pill {
+  background: color-mix(in srgb, #7c3aed 14%, var(--bg-primary));
+  color: #5b21b6;
+  border-color: color-mix(in srgb, #7c3aed 40%, transparent);
+}
+
+[data-theme="dark"] .rebirth-phase-pill {
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.22);
+}
+
+/* Document-level Topology Filter (< 100%) */
+.canvas-body .is-topo-filtered {
+  display: none !important;
+}
+
+.canvas-body.is-topo-active [data-topo-weight]::after {
+  content: attr(data-topo-weight);
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-family: var(--font-code);
+  font-size: 9.5px;
+  font-weight: 700;
+  vertical-align: middle;
+  color: #5b21b6;
+  background: color-mix(in srgb, #7c3aed 14%, var(--bg-primary));
+  border: 1px solid color-mix(in srgb, #7c3aed 38%, transparent);
+}
+
+[data-theme="dark"] .canvas-body.is-topo-active [data-topo-weight]::after {
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.24);
+}
+
+/* Spatial Statement Topology Network Canvas */
+.network-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background:
+    radial-gradient(circle at 18% 8%, color-mix(in srgb, #7c3aed 6%, transparent), transparent 46%),
+    var(--bg-primary);
+}
+
+.network-view[hidden] {
+  display: none;
+}
+
+.network-empty {
+  max-width: 480px;
+  margin: 64px auto;
+  padding: 24px;
+  text-align: center;
+  border-radius: 12px;
+  border: 1px dashed var(--border-primary);
+  background: var(--bg-secondary);
+}
+
+.network-empty[hidden] {
+  display: none;
+}
+
+.network-empty h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.network-empty p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.network-stage {
+  position: relative;
+  margin: 0 auto;
+}
+
+.network-stage[hidden] {
+  display: none;
+}
+
+.network-elevation-bands {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.network-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed color-mix(in srgb, var(--border-primary) 72%, transparent);
+}
+
+.network-band.band-peak {
+  background: linear-gradient(180deg, color-mix(in srgb, #7c3aed 7%, transparent), color-mix(in srgb, #7c3aed 2%, transparent));
+}
+
+.network-band.band-pillar {
+  background: color-mix(in srgb, #2563eb 3.5%, transparent);
+}
+
+.network-band.band-lever {
+  background: color-mix(in srgb, #10b981 2.5%, transparent);
+}
+
+.network-band.band-base {
+  background: color-mix(in srgb, var(--bg-secondary) 45%, transparent);
+}
+
+.network-band-label {
+  position: absolute;
+  top: 5px;
+  right: 12px;
+  font-family: var(--font-code);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  opacity: 0.72;
+}
+
+.network-edges-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--text-secondary) 48%, transparent);
+}
+
+.network-edge-path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  transition: stroke 140ms ease, stroke-width 140ms ease, opacity 140ms ease;
+}
+
+.network-edge-path.is-active {
+  stroke: #7c3aed;
+  stroke-width: 2.6;
+  opacity: 1;
+}
+
+.network-edge-path.is-dimmed {
+  opacity: 0.14;
+}
+
+.network-edge-label-group {
+  transition: opacity 140ms ease;
+}
+
+.network-edge-label-group.is-dimmed {
+  opacity: 0.12;
+}
+
+.network-edge-label-bg {
+  fill: var(--bg-primary);
+  stroke: var(--border-primary);
+  stroke-width: 1;
+}
+
+.network-edge-label-group.is-active .network-edge-label-bg {
+  fill: color-mix(in srgb, #7c3aed 14%, var(--bg-primary));
+  stroke: #7c3aed;
+}
+
+.network-edge-label-text {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: var(--text-secondary);
+}
+
+.network-edge-label-group.is-active .network-edge-label-text {
+  fill: #5b21b6;
+}
+
+[data-theme="dark"] .network-edge-label-group.is-active .network-edge-label-text {
+  fill: #ddd6fe;
+}
+
+.network-cards-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.network-card {
+  position: absolute;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-primary);
+  background: var(--bg-primary);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.08);
+  cursor: grab;
+  user-select: none;
+  transition: transform 130ms ease, box-shadow 130ms ease, opacity 140ms ease, border-color 140ms ease;
+}
+
+.network-card.is-dragging {
+  cursor: grabbing;
+  z-index: 20;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.22);
+}
+
+.network-card.tier-peak {
+  border-color: color-mix(in srgb, #7c3aed 62%, var(--border-primary));
+  border-top: 3.5px solid #7c3aed;
+  background: color-mix(in srgb, #7c3aed 6%, var(--bg-primary));
+}
+
+.network-card.tier-pillar {
+  border-color: color-mix(in srgb, #2563eb 50%, var(--border-primary));
+  border-top: 3px solid #2563eb;
+}
+
+.network-card.tier-lever {
+  border-color: color-mix(in srgb, #059669 48%, var(--border-primary));
+  border-top: 2.5px solid #059669;
+}
+
+.network-card.tier-base {
+  border-top: 2px solid var(--border-primary);
+}
+
+.network-card.is-active {
+  z-index: 15;
+  border-color: #7c3aed;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #7c3aed 26%, transparent), 0 8px 22px rgba(15, 23, 42, 0.16);
+  transform: translateY(-1px);
+}
+
+.network-card.is-neighbor {
+  z-index: 10;
+  border-color: color-mix(in srgb, #7c3aed 60%, var(--border-primary));
+}
+
+.network-card.is-dimmed {
+  opacity: 0.22;
+}
+
+.network-card-header {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 5px;
+}
+
+.network-rank-badge {
+  font-family: var(--font-code);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #7c3aed 15%, var(--bg-secondary));
+  color: #5b21b6;
+}
+
+[data-theme="dark"] .network-rank-badge {
+  color: #ddd6fe;
+  background: rgba(139, 92, 246, 0.28);
+}
+
+.network-card-cat {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.network-weight-pill {
+  font-family: var(--font-code);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-primary);
+}
+
+.network-card-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.network-card.tier-peak .network-card-text {
+  font-size: 12.6px;
+  font-weight: 600;
+}
+
+.network-detail-bar {
+  position: sticky;
+  bottom: 10px;
+  left: 12px;
+  right: 12px;
+  margin: 0 12px 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #7c3aed 45%, var(--border-primary));
+  background: color-mix(in srgb, var(--bg-primary) 94%, var(--bg-secondary));
+  box-shadow: 0 8px 26px rgba(15, 23, 42, 0.18);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 30;
+}
+
+.network-detail-bar[hidden] {
+  display: none;
+}
+
+.network-detail-left {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.network-detail-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+}
+
+.network-detail-text {
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--text-primary);
+}
+
+.network-detail-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
 /* Help Overlay Modal */
 .help-overlay {
   position: fixed;

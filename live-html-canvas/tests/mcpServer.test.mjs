@@ -80,6 +80,11 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.match(item.text, /<button[^>]*id="btn-split-toggle"[^>]*\bhidden\b[^>]*>◫ Splitscreen<\/button>/);
     assert.match(item.text, /<section[^>]*id="split-ref-pane"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="evolution-bar"[^>]*\bhidden\b/);
+    assert.match(item.text, /<div[^>]*id="topology-bar"[^>]*>/);
+    assert.match(item.text, /<input[^>]*id="topo-slider"[^>]*type="range"/);
+    assert.match(item.text, /<button[^>]*id="btn-view-network"[^>]*>/);
+    assert.match(item.text, /<button[^>]*id="btn-rebirth-refill"[^>]*\bhidden\b/);
+    assert.match(item.text, /<section[^>]*id="network-view"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="inline-edit-bar"[^>]*\bhidden\b/);
     assert.match(item.text, /<nav[^>]*id="toc-sidebar"[^>]*\bhidden\b/);
     assert.match(item.text, /<div[^>]*id="toc-resizer"[^>]*\bhidden\b/);
@@ -422,6 +427,44 @@ test('MCP server exposes aux_pane tool, single-file UI resource, app-only tools,
     assert.equal(inlineEdited.isError, undefined);
     assert.ok(inlineEdited.structuredContent.bodyHtml.includes('Direkt per Doppelklick bearbeitet.'));
     assert.equal(inlineEdited.structuredContent.canUndo, true);
+
+    // Topological statement network & topPercent read via MCP
+    const topoSet = await client.callTool({
+      name: 'canvas_action',
+      arguments: {
+        action: 'set_topology',
+        openNetworkView: true,
+        topology: {
+          rebirthPhase: 'refill',
+          summary: 'MCP Topologie Test',
+          statements: [
+            { id: 's-1', text: 'Höchste Kernaussage.', weight: 95, category: 'Kern', sourceNodeIds: ['p-1'], origin: 'user' },
+            { id: 's-2', text: 'Zweite tragende Aussage.', weight: 70, category: 'Pfeiler', sourceNodeIds: ['p-2'], origin: 'ai-refill' },
+          ],
+          edges: [{ from: 's-1', to: 's-2', relation: 'ermöglicht' }],
+        },
+      },
+    });
+    assert.equal(topoSet.isError, undefined);
+    assert.equal(topoSet.structuredContent.autoOpenNetwork, true);
+    assert.equal(topoSet.structuredContent.topology.statements.length, 2);
+    assert.equal(topoSet.structuredContent.topology.rebirthPhase, 'refill');
+    assert.ok(topoSet.structuredContent.bodyHtml.includes('data-topo-weight="95"'));
+
+    const topoRead = await client.callTool({
+      name: 'canvas_read',
+      arguments: { mode: 'topology', topPercent: 50 },
+    });
+    assert.equal(topoRead.isError, undefined);
+    assert.equal(topoRead.structuredContent.topology.statements.length, 1);
+    assert.equal(topoRead.structuredContent.topology.statements[0].id, 's-1');
+
+    const phaseDone = await client.callTool({
+      name: 'canvas_action',
+      arguments: { action: 'set_rebirth_phase', rebirthPhase: 'complete' },
+    });
+    assert.equal(phaseDone.isError, undefined);
+    assert.equal(phaseDone.structuredContent.topology.rebirthPhase, 'complete');
   } finally {
     await client.close();
     fs.rmSync(dataDir, { recursive: true, force: true });

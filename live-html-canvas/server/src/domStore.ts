@@ -64,6 +64,32 @@ export interface TransitionDiff {
   summary: string;
 }
 
+export type RebirthPhase = 'crystallize' | 'refill' | 'complete';
+
+export interface TopologyStatement {
+  id: string;
+  text: string;
+  weight: number;
+  rank?: number;
+  category?: string;
+  sourceNodeIds?: string[];
+  origin?: 'user' | 'ai-refill' | 'extracted';
+}
+
+export interface TopologyEdge {
+  from: string;
+  to: string;
+  relation: string;
+}
+
+export interface DocumentTopology {
+  rebirthPhase: RebirthPhase;
+  updatedAt: number;
+  summary?: string;
+  statements: TopologyStatement[];
+  edges: TopologyEdge[];
+}
+
 export interface GenerationMeta {
   id: string;
   generation: number;
@@ -90,6 +116,7 @@ export interface PersistedDocState {
   sourceFile: string | null;
   driveFileId?: string | null;
   driveFileName?: string | null;
+  topology?: DocumentTopology | null;
   updatedAt: number;
   bodyHtml: string;
   outline: OutlineItem[];
@@ -833,6 +860,7 @@ export class DomStore {
       normalized.parentId = meta ? meta.parentId : (rawState.parentId ?? null);
       normalized.driveFileId = rawState.driveFileId ?? null;
       normalized.driveFileName = rawState.driveFileName ?? null;
+      normalized.topology = rawState.topology ?? null;
       return { state: normalized, history };
     } catch {
       return null;
@@ -879,6 +907,9 @@ export class DomStore {
         history,
         rawState.lastDiff ?? null,
       );
+      normalized.driveFileId = rawState.driveFileId ?? null;
+      normalized.driveFileName = rawState.driveFileName ?? null;
+      normalized.topology = rawState.topology ?? null;
       return { state: normalized, history, mtimeMs: stat.mtimeMs };
     } catch {
       return null;
@@ -925,6 +956,7 @@ export class DomStore {
       docVersion,
       title,
       sourceFile,
+      topology: this.state?.topology ?? null,
       updatedAt: Date.now(),
       bodyHtml,
       outline,
@@ -1055,6 +1087,13 @@ export class DomStore {
     this.state.generationId = nextId;
     this.state.generation = nextGen;
     this.state.parentId = parentId;
+    this.state.topology = {
+      rebirthPhase: 'crystallize',
+      updatedAt: now,
+      summary: goalText || undefined,
+      statements: [],
+      edges: [],
+    };
 
     this.chain.generations.push({
       id: nextId,
@@ -1288,6 +1327,7 @@ export class DomStore {
     );
     candidate.driveFileId = prevState.driveFileId ?? null;
     candidate.driveFileName = prevState.driveFileName ?? null;
+    candidate.topology = prevState.topology ?? null;
 
     if (candidate.bodyHtml === prevState.bodyHtml) {
       return {
@@ -1935,13 +1975,164 @@ export class DomStore {
     };
   }
 
+  setRebirthPhase(phase: RebirthPhase): MutationResult {
+    this.syncFromDiskIfChanged();
+    const existing = this.state.topology;
+    const nextTopology: DocumentTopology = {
+      rebirthPhase: phase,
+      updatedAt: Date.now(),
+      summary: existing?.summary,
+      statements: existing?.statements ?? [],
+      edges: existing?.edges ?? [],
+    };
+    this.state = {
+      ...this.state,
+      docVersion: this.nextMonotonicDocVersion(),
+      updatedAt: Date.now(),
+      topology: nextTopology,
+    };
+    this.persist(this.state.lastDiff ?? null);
+    const phaseLabel =
+      phase === 'crystallize'
+        ? 'Phase 1: User-Kristallisation'
+        : phase === 'refill'
+          ? 'Phase 2: KI-Auffüllung rund um den Kern'
+          : 'Abgeschlossen';
+    return {
+      state: this.state,
+      affectedIds: [],
+      diff: null,
+      summary: `Rebirth-Phase gesetzt: ${phaseLabel} (Revision ${this.state.docVersion}).`,
+    };
+  }
+
+  setTopology(input: {
+    rebirthPhase?: RebirthPhase;
+    summary?: string;
+    statements: TopologyStatement[];
+    edges?: TopologyEdge[];
+    nodeWeights?: Record<string, number>;
+    reason?: string;
+  }): MutationResult {
+    this.syncFromDiskIfChanged();
+    const validIds = new Set<string>();
+    const normalizedStatements: TopologyStatement[] = [];
+    for (let i = 0; i < input.statements.length; i += 1) {
+      const raw = input.statements[i];
+      const text = collapseWhitespace(raw.text ?? '');
+      if (!text) continue;
+      const id = (raw.id?.trim() || `s-${i + 1}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+      if (validIds.has(id)) continue;
+      validIds.add(id);
+      const clampedWeight = Math.max(1, Math.min(100, Math.round(raw.weight)));
+      const sourceNodeIds = Array.isArray(raw.sourceNodeIds)
+        ? raw.sourceNodeIds.filter((nid) => typeof nid === 'string' && nid.trim().length > 0)
+        : undefined;
+      normalizedStatements.push({
+        id,
+        text,
+        weight: clampedWeight,
+        category: raw.category?.trim() || undefined,
+        sourceNodeIds: sourceNodeIds && sourceNodeIds.length > 0 ? sourceNodeIds : undefined,
+        origin: raw.origin ?? 'extracted',
+      });
+    }
+
+    normalizedStatements.sort((a, b) => b.weight - a.weight);
+    normalizedStatements.forEach((s, idx) => {
+      s.rank = idx + 1;
+    });
+
+    const normalizedEdges: TopologyEdge[] = [];
+    const seenEdges = new Set<string>();
+    for (const edge of input.edges ?? []) {
+      const from = edge.from?.trim();
+      const to = edge.to?.trim();
+      if (!from || !to || from === to || !validIds.has(from) || !validIds.has(to)) continue;
+      const key = `${from}->${to}`;
+      if (seenEdges.has(key)) continue;
+      seenEdges.add(key);
+      normalizedEdges.push({
+        from,
+        to,
+        relation: collapseWhitespace(edge.relation || 'verknüpft mit').slice(0, 48),
+      });
+    }
+
+    // Apply optional nodeWeights (and derived max weight from statements.sourceNodeIds) onto DOM nodes.
+    const weightByNodeId = new Map<string, number>();
+    for (const stmt of normalizedStatements) {
+      for (const nid of stmt.sourceNodeIds ?? []) {
+        const prev = weightByNodeId.get(nid) ?? 0;
+        if (stmt.weight > prev) weightByNodeId.set(nid, stmt.weight);
+      }
+    }
+    if (input.nodeWeights) {
+      for (const [nid, w] of Object.entries(input.nodeWeights)) {
+        if (typeof w === 'number' && Number.isFinite(w)) {
+          weightByNodeId.set(nid, Math.max(1, Math.min(100, Math.round(w))));
+        }
+      }
+    }
+
+    let nextBodyHtml = this.state.bodyHtml;
+    if (weightByNodeId.size > 0) {
+      const frag = parseFragment(this.state.bodyHtml);
+      const applyWeights = (parent: ParentNode) => {
+        for (const child of parent.childNodes) {
+          if (!isElement(child)) continue;
+          const nid = getAttr(child, 'data-node-id');
+          if (nid && weightByNodeId.has(nid)) {
+            setAttr(child, 'data-topo-weight', String(weightByNodeId.get(nid)));
+          }
+          applyWeights(child);
+        }
+      };
+      applyWeights(frag);
+      nextBodyHtml = serialize(frag);
+    }
+
+    const nextTopology: DocumentTopology = {
+      rebirthPhase: input.rebirthPhase ?? this.state.topology?.rebirthPhase ?? 'complete',
+      updatedAt: Date.now(),
+      summary: input.summary?.trim() || this.state.topology?.summary,
+      statements: normalizedStatements,
+      edges: normalizedEdges,
+    };
+
+    const prevDriveFileId = this.state.driveFileId ?? null;
+    const prevDriveFileName = this.state.driveFileName ?? null;
+    const rebuilt = this.buildNormalizedState(
+      nextBodyHtml,
+      this.state.title,
+      this.state.sourceFile,
+      this.nextMonotonicDocVersion(),
+    );
+    rebuilt.driveFileId = prevDriveFileId;
+    rebuilt.driveFileName = prevDriveFileName;
+    rebuilt.topology = nextTopology;
+    this.state = rebuilt;
+    this.persist(null);
+
+    const summary =
+      input.reason?.trim() ||
+      `Topologie & Aussagennetzwerk aktualisiert (${normalizedStatements.length} Kernaussagen, ${normalizedEdges.length} Verbindungen, Revision ${this.state.docVersion}).`;
+    return {
+      state: this.state,
+      affectedIds: [],
+      diff: null,
+      summary,
+    };
+  }
+
   read(opts: {
-    mode: 'outline' | 'node' | 'nodes' | 'search' | 'chain';
+    mode: 'outline' | 'node' | 'nodes' | 'search' | 'chain' | 'topology';
     nodeId?: string;
     nodeIds?: string[];
     query?: string;
     generationId?: string;
     target?: 'active' | 'predecessor';
+    topPercent?: number;
   }): {
     docVersion: number;
     generationId?: string;
@@ -1952,6 +2143,8 @@ export class DomStore {
     nodes?: NodeRecord[];
     missingIds?: string[];
     chain?: EvolutionChainState;
+    topology?: DocumentTopology | null;
+    topPercent?: number;
   } {
     this.syncFromDiskIfChanged();
     if (opts.mode === 'chain') {
@@ -1976,6 +2169,52 @@ export class DomStore {
       if (!targetState) {
         throw new Error('Für die aktuelle Generation existiert noch kein Vorgänger-Dokument (starte zuerst ein Rebirth).');
       }
+    }
+
+    if (opts.mode === 'topology') {
+      const rawTopo = targetState.topology ?? null;
+      if (!rawTopo) {
+        return {
+          docVersion: targetState.docVersion,
+          generationId: targetState.generationId,
+          generation: targetState.generation,
+          title: targetState.title,
+          sourceFile: targetState.sourceFile,
+          topology: null,
+          topPercent: opts.topPercent,
+        };
+      }
+      const pct = typeof opts.topPercent === 'number'
+        ? Math.max(1, Math.min(100, Math.round(opts.topPercent)))
+        : 100;
+      if (pct >= 100 || rawTopo.statements.length === 0) {
+        return {
+          docVersion: targetState.docVersion,
+          generationId: targetState.generationId,
+          generation: targetState.generation,
+          title: targetState.title,
+          sourceFile: targetState.sourceFile,
+          topology: rawTopo,
+          topPercent: pct,
+        };
+      }
+      const keepCount = Math.max(1, Math.ceil((rawTopo.statements.length * pct) / 100));
+      const kept = rawTopo.statements.slice(0, keepCount);
+      const keptIds = new Set(kept.map((s) => s.id));
+      const keptEdges = rawTopo.edges.filter((e) => keptIds.has(e.from) && keptIds.has(e.to));
+      return {
+        docVersion: targetState.docVersion,
+        generationId: targetState.generationId,
+        generation: targetState.generation,
+        title: targetState.title,
+        sourceFile: targetState.sourceFile,
+        topology: {
+          ...rawTopo,
+          statements: kept,
+          edges: keptEdges,
+        },
+        topPercent: pct,
+      };
     }
 
     return this.readFromState(targetState, {

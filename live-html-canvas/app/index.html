@@ -63,19 +63,38 @@
       <div id="evolution-bar" class="evolution-bar" hidden role="region" aria-label="Dokument-Evolution">
         <span class="evolution-label">Evolution:</span>
         <div id="evolution-chain-list" class="evolution-chain-list" role="tablist" aria-label="Dokument-Generationen"></div>
-        <button id="btn-rebirth-dialog" type="button" class="btn btn-accent evolution-action-btn" hidden title="Frage-Antwort-Dialog mit Gemini Live starten, um diese Generation rund um deine Kernerkenntnisse neu aufzubauen">💬 Rebirth-Dialog starten</button>
+        <span id="rebirth-phase-pill" class="meta-pill rebirth-phase-pill" hidden></span>
+        <button id="btn-rebirth-refill" type="button" class="btn btn-rebirth evolution-action-btn" hidden title="Phase 2 starten: KI schlägt nacheinander die nächstwichtigsten Punkte aus der Vorlage rund um deinen Kern vor">✦ Phase 2: KI-Auffüllung</button>
+        <button id="btn-rebirth-dialog" type="button" class="btn btn-accent evolution-action-btn" hidden title="Frage-Antwort-Dialog mit Gemini Live starten, um diese Generation rund um deine Kernerkenntnisse neu aufzubauen">💬 Rebirth-Dialog</button>
+      </div>
+      <div id="topology-bar" class="topology-bar" role="region" aria-label="Topologie-Ebene und Aussagennetzwerk">
+        <div class="stepper-group view-switcher" role="tablist" aria-label="Darstellungsart">
+          <button id="btn-view-text" type="button" class="btn btn-step btn-accent" role="tab" aria-selected="true" title="Klassische Text- & Modul-Ansicht">📄 Text</button>
+          <button id="btn-view-network" type="button" class="btn btn-step" role="tab" aria-selected="false" title="Topologisches Aussagennetzwerk: Kernaussagen nach Bedeutung gestaffelt & vernetzt">🕸 Netzwerk</button>
+        </div>
+        <div class="topo-slider-group" role="group" aria-label="Topologie-Bedeutungsfilter">
+          <label for="topo-slider" class="topo-slider-label">Topologie:</label>
+          <input id="topo-slider" type="range" class="topo-slider" min="10" max="100" step="5" value="100" aria-label="Oberste Prozent der wichtigsten Aussagen anzeigen" />
+          <span id="topo-pct-label" class="topo-pct-label">100%</span>
+          <div class="topo-presets" role="group" aria-label="Schnellwahl Topologie-Ebene">
+            <button type="button" class="btn btn-subtle topo-preset-btn" data-topo-preset="10" title="Nur die wichtigsten 10 % (Kern)">10%</button>
+            <button type="button" class="btn btn-subtle topo-preset-btn" data-topo-preset="50" title="Oberste 50 % (Kern & Pfeiler)">50%</button>
+            <button type="button" class="btn btn-subtle topo-preset-btn" data-topo-preset="90" title="Oberste 90 % (ohne Randdetails)">90%</button>
+            <button type="button" class="btn btn-subtle topo-preset-btn btn-accent" data-topo-preset="100" title="Alle 100 % anzeigen">100%</button>
+          </div>
+        </div>
+        <button id="btn-extract-network" type="button" class="btn btn-subtle topo-extract-btn" title="Kernaussagen aus dem aktuellen Dokument kompakt extrahieren, gewichten und vernetzen">✨ Netzwerk aktualisieren</button>
       </div>
       <div id="inline-edit-bar" class="inline-edit-bar" hidden role="region" aria-label="Direkte Textbearbeitung">
-        <span class="inline-edit-badge">✎ Textbearbeitung aktiv</span>
+        <span id="inline-edit-badge" class="inline-edit-badge">✎ Live-Bearbeitung</span>
         <div class="inline-edit-fmt" role="group" aria-label="Textformatierung">
           <button id="btn-fmt-bold" type="button" class="btn btn-icon inline-fmt-btn" title="Fett (Strg+B)"><strong>B</strong></button>
           <button id="btn-fmt-italic" type="button" class="btn btn-icon inline-fmt-btn" title="Kursiv (Strg+I)"><em>I</em></button>
           <button id="btn-fmt-underline" type="button" class="btn btn-icon inline-fmt-btn" title="Unterstrichen (Strg+U)"><u>U</u></button>
         </div>
-        <span class="inline-edit-hint">Frei bearbeiten wie in Word · Klick außerhalb oder Strg+Enter übernimmt</span>
+        <span id="inline-edit-hint" class="inline-edit-hint">Änderungen werden sofort live übernommen · ◀ Zurück macht bis zu 100 Schritte rückgängig</span>
         <div class="inline-edit-actions">
-          <button id="btn-inline-edit-save" type="button" class="btn btn-accent" title="Änderungen übernehmen (Strg+Enter)">✓ Übernehmen</button>
-          <button id="btn-inline-edit-cancel" type="button" class="btn btn-subtle" title="Änderungen verwerfen (Esc)">Abbrechen</button>
+          <button id="btn-inline-edit-done" type="button" class="btn btn-accent" title="Bearbeitungsmodus beenden (Esc oder Klick außerhalb)">Fertig</button>
         </div>
       </div>
       <div id="rebirth-bar" class="search-bar rebirth-bar" hidden aria-label="Rebirth: Neue Dokument-Generation starten">
@@ -149,6 +168,7 @@
         <article id="canvas-body" class="canvas-body"></article>
         <div id="column-handles" class="column-handles" aria-hidden="true"></div>
       </main>
+      <section id="network-view" class="network-view" hidden aria-label="Topologisches Aussagennetzwerk"></section>
       <aside id="focus-ruler" class="focus-ruler" hidden aria-label="Positionen hervorgehobener Textstellen"></aside>
     </div>
 
@@ -163,7 +183,7 @@
             <h3>1. Sprach- &amp; Chat-Fokus (ID-Pointer)</h3>
             <ul>
               <li><strong>Markierung (höchste Priorität):</strong> Klicke einen Absatz an oder markiere eine Textspanne — der Agent bearbeitet genau diesen Bereich.</li>
-              <li><strong>Direkt bearbeiten (wie in Word):</strong> <strong>Doppelklick</strong> auf eine beliebige Textstelle macht das Dokument direkt editierbar (inkl. <code>Strg+B</code>/<code>I</code>/<code>U</code>). Ein Klick außerhalb oder <code>Strg+Enter</code> übernimmt die Änderung in die Historie, <code>Esc</code> bricht ab.</li>
+              <li><strong>Direkt bearbeiten (wie in Word):</strong> <strong>Doppelklick</strong> auf eine beliebige Textstelle macht das Dokument direkt editierbar (inkl. <code>Strg+B</code>/<code>I</code>/<code>U</code>). Alle Eingaben werden sofort live übernommen und landen automatisch in der 100-Schritte-<code>◀ Zurück</code>-Historie; ein Klick außerhalb oder <code>Esc</code> beendet den Bearbeitungsmodus.</li>
               <li><strong>Mauszeiger &amp; Trail:</strong> Zeige einfach mit der Maus auf einen oder mehrere Absätze, während du sprichst („ändere das hier und streiche das darunter“).</li>
               <li><strong>Sichtbarer Ausschnitt:</strong> Ohne Markierung oder Zeiger bezieht sich der Agent auf die aktuell im Viewport sichtbaren Blöcke.</li>
             </ul>
